@@ -999,7 +999,7 @@ def _make_answer_audio(
                 "engine": HSKK3_GOOGLE_ENGINE,
                 "copied_without_reencode": True,
                 "cache_reused": bool(item.get("cache_reused")),
-                "duration_ms": int(metadata["duration_ms"]),
+                "duration_ms": round(float(metadata["duration_seconds"]) * 1000),
                 "codec": "AAC-LC",
                 "bitrate_bps": metadata.get("bitrate_bps"),
                 "sample_rate_hz": metadata.get("sample_rate_hz"),

@@ -1889,7 +1889,10 @@ def build_hskk3_answers(
             for number in range(1, 16)
         ],
         "number_cue_voice": HSKK3_AUDIO_PROFILE["answer_number_voice"],
-        "number_cues": [number_cache_info[number] for number in range(1, 16)],
+        "number_cues": (
+            [number_cache_info[number] for number in range(1, 16)]
+            if export_combined else []
+        ),
         "combined_timeline": combined_timeline,
         "combined_qa_checks": combined_qa,
         "combined_join_quality": combined_join_quality,
