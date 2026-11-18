@@ -11,6 +11,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -32,6 +33,7 @@ from pipelines.hskk30_audio import (
     _resolve_hskk_ffmpeg,
     _synthesize_pcm_segment,
     _speech_edges_ms,
+    build_hskk3_answers,
     hskk3_exam_output_name,
     hskk3_question_gender,
     inspect_hskk3_asset_archive,
@@ -755,6 +757,19 @@ def _select_exam(validation_report: Dict[str, Any], exam_number: int) -> Tuple[s
     return code, data
 
 
+def available_hskk3_exam_numbers(validation_report: Dict[str, Any]) -> Tuple[int, ...]:
+    """Return distinct validated exam ordinals for the single-exam UI selector."""
+    numbers = sorted(
+        int(data.get("exam_number", 0))
+        for data in validation_report.get("exams", {}).values()
+    )
+    if not numbers or any(number < 1 or number > 30 for number in numbers):
+        return ()
+    if len(numbers) != len(set(numbers)):
+        return ()
+    return tuple(numbers)
+
+
 def _approved_answer_sources(validation_report: Dict[str, Any]) -> Tuple[Dict[int, Dict[str, Any]], Dict[str, Any]]:
     if not APPROVED_GOLDEN_REPORT.is_file():
         raise FileNotFoundError(f"Không thấy report của audio đáp án đã duyệt: {APPROVED_GOLDEN_REPORT.name}")
@@ -932,6 +947,79 @@ def _copy_answers(
         if progress_callback:
             progress_callback(f"Answer Q{number:02d}: copy nguyên bản, không encode lại")
     return records, {"files_reused": skipped, "files_copied": len(records) - skipped, "source_speed": APPROVED_ANSWER_SPEED}
+
+
+def _make_answer_audio(
+    validation_report: Dict[str, Any],
+    exam_number: int,
+    exam_dir: Path,
+    *,
+    tts_provider,
+    progress_callback=None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Synthesize one selected workbook's answers, retaining the approved AAC profile."""
+    with tempfile.TemporaryDirectory(prefix=f"hskk3-{exam_number:03d}-answers-") as temporary:
+        answer_report = build_hskk3_answers(
+            validation_report,
+            temporary,
+            engine=HSKK3_GOOGLE_ENGINE,
+            voice=HSKK3_FEMALE_VOICE,
+            speed=APPROVED_ANSWER_SPEED,
+            bitrate_kbps=PACKAGE_BITRATE_KBPS,
+            tts_provider=tts_provider,
+            export_combined=False,
+            export_questions=True,
+            exam_number=exam_number,
+            progress_callback=progress_callback,
+        )
+        answers_dir = exam_dir / "answers"
+        answers_dir.mkdir(parents=True, exist_ok=True)
+        records: List[Dict[str, Any]] = []
+        for item in answer_report.get("individual_files", []):
+            number = int(item["question_number"])
+            source = Path(item["output_file"])
+            destination = answers_dir / f"q{number:02d}.m4a"
+            if destination.exists():
+                raise FileExistsError(f"Answers output đã tồn tại; không ghi đè: {destination}")
+            shutil.copyfile(source, destination)
+            report_question = _question_by_number(validation_report, exam_number, number)
+            metadata = _ffprobe_audio(destination)
+            _assert_audio_profile(metadata, label=f"Answer Q{number:02d}")
+            levels = _measure_audio_levels(destination)
+            if levels.get("true_peak_dbtp") is not None and float(levels["true_peak_dbtp"]) > -1.0:
+                raise RuntimeError(f"True peak đáp án Q{number:02d} vượt -1 dBTP.")
+            records.append({
+                "question_number": number,
+                "relative_path": f"answers/q{number:02d}.m4a",
+                "source_text": report_question["answer_text"],
+                "voice_id": item["voice"],
+                "gender": item["gender"],
+                "speed": APPROVED_ANSWER_SPEED,
+                "gain_db": item["gain_db"],
+                "engine": HSKK3_GOOGLE_ENGINE,
+                "copied_without_reencode": True,
+                "cache_reused": bool(item.get("cache_reused")),
+                "duration_ms": int(metadata["duration_ms"]),
+                "codec": "AAC-LC",
+                "bitrate_bps": metadata.get("bitrate_bps"),
+                "sample_rate_hz": metadata.get("sample_rate_hz"),
+                "channels": metadata.get("channels"),
+                "true_peak_dbtp": levels.get("true_peak_dbtp"),
+                "sha256": _sha256(destination),
+                "play_in_mock_exam": False,
+            })
+        if len(records) != 15 or sorted(item["question_number"] for item in records) != list(range(1, 16)):
+            raise RuntimeError("Không tạo được đủ 15 audio đáp án cho đề đã chọn.")
+        counts = answer_report.get("answer_cache") or {}
+        return records, {
+            "files_reused": 0,
+            "files_copied": 0,
+            "files_generated": len(records),
+            "approved_files_copied": 0,
+            "source_speed": APPROVED_ANSWER_SPEED,
+            "tts_new_calls": int(answer_report.get("unique_tts_requests", 0)),
+            "cache_reused": int(counts.get("reused_segments", 0)),
+        }
 
 
 def _fixed_asset_lookup(manifest: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -1131,14 +1219,16 @@ def build_hskk3_package(
     exam_numbers: Sequence[int] = (1,),
     progress_callback=None,
 ) -> Dict[str, Any]:
-    """Create the 001 question/answer package or shared fixed assets only."""
+    """Create shared assets or one selected HSKK3 exam package."""
     if validation_report.get("status") != "PASS":
         raise ValueError("Parser-only validation của hai workbook phải PASS trước khi xuất.")
     if mode not in {"fixed_assets", "questions", "answers", "package"}:
         raise ValueError("Mode phải là fixed_assets, questions, answers hoặc package.")
     selected_numbers = sorted({int(value) for value in exam_numbers})
-    if selected_numbers != [1]:
-        raise ValueError("Golden gate hiện chỉ cho phép HSKK3-30-001; batch nhiều đề đang khóa.")
+    if len(selected_numbers) != 1 or not 1 <= selected_numbers[0] <= 30:
+        raise ValueError("Mỗi lần chỉ xuất một đề HSKK3 hợp lệ; batch nhiều đề vẫn khóa.")
+    exam_number = selected_numbers[0]
+    _select_exam(validation_report, exam_number)
     if HSKK3_AUDIO_PROFILE["production_batch_approved"]:
         raise ValueError("Trạng thái batch approval không được bật bởi profile trong giai đoạn golden.")
     if mode != "fixed_assets" and (not 0.5 <= QUESTION_SPEED <= 2.0 or PACKAGE_BITRATE_KBPS != 96):
@@ -1168,15 +1258,18 @@ def build_hskk3_package(
             "production_batch_approved": False,
         }
 
-    exam_code, exam_data = _select_exam(validation_report, 1)
-    exam_name = hskk3_exam_output_name(1).removesuffix(".m4a")
+    exam_code, exam_data = _select_exam(validation_report, exam_number)
+    exam_name = hskk3_exam_output_name(exam_number).removesuffix(".m4a")
     exam_root = package_root / exam_name
     if exam_root.exists() and (exam_root / "manifest.json").exists():
         existing = _load_json(exam_root / "manifest.json")
-        if existing.get("exam_id") != exam_code or existing.get("status") not in {
-            "GOLDEN_STRUCTURE_REVIEW_REQUIRED", "GOLDEN_STRUCTURE_CANDIDATE"
-        }:
-            raise FileExistsError(f"Exam package đã tồn tại nhưng không khớp golden 001: {exam_root}")
+        if existing.get("exam_id") != exam_code or existing.get("exam_number") != exam_number:
+            raise FileExistsError(f"Exam package đã tồn tại nhưng không khớp đề đã chọn: {exam_root}")
+        if (existing.get("sources", {}).get("exam_workbook_sha256") != validation_report["exam_source"]["sha256"]
+                or existing.get("sources", {}).get("answer_workbook_sha256") != validation_report["answer_source"]["sha256"]):
+            raise FileExistsError(
+                f"Package {exam_name} đã được tạo từ workbook khác; chọn thư mục output mới để tránh ghi đè."
+            )
         existing_files = [
             p for folder in (exam_root / "questions", exam_root / "answers")
             for p in folder.glob("*.m4a") if folder.exists()
@@ -1185,7 +1278,7 @@ def build_hskk3_package(
             qa_path = exam_root / "qa-report.json"
             qa = _load_json(qa_path) if qa_path.exists() else {}
             return {"status": existing.get("status"), "manifest_file": f"{exam_name}/manifest.json", "qa_report_file": f"{exam_name}/qa-report.json", "skipped": True, **qa.get("summary", {})}
-        raise FileExistsError("Golden package từng xuất dở hoặc mode khác; không ghi đè file hiện có.")
+        raise FileExistsError("Package đã xuất dở hoặc mode khác; không ghi đè file hiện có.")
     if exam_root.exists() and any(exam_root.iterdir()):
         raise FileExistsError(f"Không ghi đè package HSKK3 chưa có manifest: {exam_root}")
 
@@ -1200,10 +1293,22 @@ def build_hskk3_package(
             exam_data, exam_root, tts_provider=tts_provider, progress_callback=progress_callback,
         )
     if mode in {"answers", "package"}:
-        answer_sources, _ = _approved_answer_sources(validation_report)
-        answer_records, answer_counts = _copy_answers(
-            answer_sources, exam_root, progress_callback=progress_callback,
-        )
+        approved_answer_hash = None
+        if exam_number == 1 and APPROVED_GOLDEN_REPORT.is_file():
+            approved_report = _load_json(APPROVED_GOLDEN_REPORT)
+            approved_answer_hash = (approved_report.get("answer_audio") or {}).get("answer_source_sha256")
+        if exam_number == 1 and approved_answer_hash == validation_report["answer_source"]["sha256"]:
+            answer_sources, _ = _approved_answer_sources(validation_report)
+            answer_records, answer_counts = _copy_answers(
+                answer_sources, exam_root, progress_callback=progress_callback,
+            )
+            answer_counts.update({"tts_new_calls": 0, "cache_reused": 0, "files_generated": 0,
+                                  "approved_files_copied": len(answer_records)})
+        else:
+            answer_records, answer_counts = _make_answer_audio(
+                validation_report, exam_number, exam_root,
+                tts_provider=tts_provider, progress_callback=progress_callback,
+            )
 
     question_by_number = {int(item["question_number"]): item for item in question_records}
     answer_by_number = {int(item["question_number"]): item for item in answer_records}
@@ -1263,12 +1368,12 @@ def build_hskk3_package(
         if len(all_media) != 25 or (exam_root / "full").exists():
             raise RuntimeError(f"Package golden phải có đúng 25 M4A và không có full/: {len(all_media)} files")
 
-    status = "GOLDEN_STRUCTURE_REVIEW_REQUIRED"
+    status = "GOLDEN_STRUCTURE_REVIEW_REQUIRED" if exam_number == 1 else "EXAM_PACKAGE_REVIEW_REQUIRED"
     manifest = {
         "schema_version": PACKAGE_SCHEMA_VERSION,
         "level": PACKAGE_LEVEL,
         "exam_id": exam_code,
-        "exam_number": 1,
+        "exam_number": exam_number,
         "status": status,
         "export_mode": mode,
         "production_batch_approved": False,
@@ -1342,7 +1447,7 @@ def build_hskk3_package(
         "schema_version": PACKAGE_SCHEMA_VERSION,
         "level": PACKAGE_LEVEL,
         "exam_id": exam_code,
-        "status": "GOLDEN_STRUCTURE_REVIEW_REQUIRED",
+        "status": status,
         "checks": {
             "package_mode": mode == "package" if mode == "package" else None,
             "questions_exact_q01_q08_q14_q15": sorted(question_by_number) == [*range(1, 9), 14, 15] if has_questions else None,
@@ -1359,11 +1464,14 @@ def build_hskk3_package(
         "fixed_asset_cut_status": "USER_LISTENING_REQUIRED",
         "source_question_q1_excluded_from_fixed_assets": True,
         "tts": {
-            "new_calls": int(question_counts.get("unique_tts_calls", 0)),
+            "new_calls": int(question_counts.get("unique_tts_calls", 0)) + int(answer_counts.get("tts_new_calls", 0)),
             "question_pcm_cache_reused": int(question_counts.get("cache_reused", 0)),
             "question_pcm_cache_new": int(question_counts.get("cache_new", 0)),
-            "approved_answer_files_copied": int(answer_counts.get("files_copied", 0)),
+            "approved_answer_files_copied": int(answer_counts.get("approved_files_copied", 0)),
             "approved_answer_files_skipped": int(answer_counts.get("files_reused", 0)),
+            "answer_files_generated": int(answer_counts.get("files_generated", 0)),
+            "answer_pcm_cache_reused": int(answer_counts.get("cache_reused", 0)),
+            "answer_tts_new_calls": int(answer_counts.get("tts_new_calls", 0)),
         },
         "audio_files": [
             {
@@ -1383,13 +1491,16 @@ def build_hskk3_package(
         },
         "comparison_to_approved_full_golden": {
             "reference_report": "hskk3-golden-001-google-standard-ac/golden-report.json",
+            "selected_exam_number": exam_number,
             "full_audio_created": False,
             "changed_behavior": [
                 "Question text is a separate file; no question number/instruction/beep/wait is embedded in Q audio.",
                 "Three candidate-check prompts are separate; original response waits are omitted for the Speaking Engine.",
                 "Original 15-second picture response windows and 180/90-second Part 3 windows are manifest timers, not audio silence.",
                 "Sample-only Q1 speech from MP3 source interval 120.271-122.363 seconds is excluded.",
-                "Per-question answer M4As are copied unchanged at 1.00x; the approved 0.90x combined QA file is not packaged.",
+                ("Per-question answer M4As are copied unchanged at 1.00x for the approved original 001 workbook; the approved 0.90x combined QA file is not packaged."
+                 if answer_counts.get("tts_new_calls", 0) == 0 and exam_number == 1 else
+                 "The selected workbook's 15 per-question answers are generated at 1.00x with the approved Google PCM/AAC profile; no combined answer is packaged."),
             ],
         },
     }
@@ -1413,6 +1524,9 @@ def build_hskk3_package(
         "tts_new_calls": qa["tts"]["new_calls"],
         "question_cache_reused": qa["tts"]["question_pcm_cache_reused"],
         "answer_files_reused": qa["tts"]["approved_answer_files_skipped"],
+        "answer_files_generated": qa["tts"]["answer_files_generated"],
+        "answer_cache_reused": qa["tts"]["answer_pcm_cache_reused"],
+        "answer_tts_new_calls": qa["tts"]["answer_tts_new_calls"],
         "production_batch_approved": False,
     }
 

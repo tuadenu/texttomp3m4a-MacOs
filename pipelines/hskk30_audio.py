@@ -1574,8 +1574,6 @@ def build_hskk3_answers(
     if not selected_code or selected_code not in validation_report.get("exams", {}):
         raise ValueError("Chưa chọn mã đề hợp lệ trong kết quả parser-only HSKK3.")
     exam_data = validation_report["exams"][selected_code]
-    if exam_data["exam_number"] != 1:
-        raise ValueError("Giai đoạn hiện tại chỉ cho xuất golden HSKK3-30-001.")
 
     output_root = Path(output_root)
     answer_dir = output_root / "answers"

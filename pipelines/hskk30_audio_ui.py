@@ -28,6 +28,7 @@ from pipelines.hskk30_audio import (
 )
 from pipelines.hskk30_package import (
     FIXED_ASSET_CUTS,
+    available_hskk3_exam_numbers,
     build_hskk3_package,
     copy_approved_full_to_qa_folder,
 )
@@ -71,6 +72,7 @@ def open_hskk30_audio_popup(
     progressbar = None
     validate_button = None
     golden_button = None
+    exam_combo = None
 
     try:
         context = get_tts_context()
@@ -153,6 +155,9 @@ def open_hskk30_audio_popup(
                 validation_state["references"] = reference_report
                 passed = workbook_report.get("status") == "PASS" and not asset_issues
                 validation_state["passed"] = passed
+                exam_values = tuple(
+                    f"{number:03d}" for number in available_hskk3_exam_numbers(workbook_report)
+                ) if workbook_report.get("status") == "PASS" else ()
                 review_lines = [
                     "",
                     "Fixed assets review",
@@ -170,16 +175,25 @@ def open_hskk30_audio_popup(
                     f"Transcript DOCX SHA256: {reference_report.get('transcript_sha256')}",
                     "Part 3: PDF/transcript có câu hỏi trên giấy; ASR cục bộ không nhận diện câu hỏi trong MP3 mẫu → read_part3_questions=False.",
                     f"Engine hiện tại: {engine_var.get()} · voice: {voice_var.get()}",
-                    "Chỉ xuất thử đề 001; production batch luôn khóa.",
+                    "Chọn một mã đề sau validation; mỗi lần chỉ xuất một đề, batch nhiều đề luôn khóa.",
                 ]
                 if asset_issues:
                     review_lines.extend(["", "Lỗi fixed assets:", *[f"- {item}" for item in asset_issues]])
                 if workbook_report.get("status") == "FAIL":
                     review_lines.extend(["", *workbook_report.get("issues", [])])
                 window.after(0, lambda: set_preview(format_hskk3_validation_report(workbook_report) + "\n" + "\n".join(review_lines)))
+                def update_exam_choices():
+                    if exam_combo is None:
+                        return
+                    exam_combo.configure(values=exam_values, state="readonly" if passed and exam_values else "disabled")
+                    if exam_values and exam_var.get().strip() not in exam_values:
+                        exam_var.set(exam_values[0])
+                    if golden_button is not None:
+                        golden_button.configure(text=f"Xuất package đề {exam_var.get().strip() or '—'}")
+                window.after(0, update_exam_choices)
                 update_status(
                     "Validation PASS · parser-only, 0 TTS" if passed
-                    else "Validation FAIL · golden bị khóa"
+                    else "Validation FAIL · xuất bị khóa"
                 )
                 append_log("HSKK3 validation " + ("PASS" if passed else "FAIL"))
                 if validate_button is not None:
@@ -235,17 +249,25 @@ def open_hskk30_audio_popup(
         reference_report = validation_state.get("references")
         if (not validation_state.get("passed") or workbook_report is None
                 or workbook_report.get("status") != "PASS" or asset_report is None or reference_report is None):
-            messagebox.showerror("HSKK3", "Hãy chạy validation và cần PASS trước khi xuất golden.", parent=window)
+            messagebox.showerror("HSKK3", "Hãy chạy validation và cần PASS trước khi xuất audio.", parent=window)
             return
         mode = mode_var.get()
+        try:
+            selected_exam = int(exam_var.get().strip())
+        except ValueError:
+            messagebox.showerror("HSKK3", "Hãy chọn một mã đề sau validation.", parent=window)
+            return
+        if selected_exam not in available_hskk3_exam_numbers(workbook_report):
+            messagebox.showerror("HSKK3", "Mã đề đã chọn không có trong workbook đã validation.", parent=window)
+            return
+        if export_full_qa_var.get() and selected_exam != 1:
+            messagebox.showerror("HSKK3", "Full golden QA đã duyệt chỉ dành cho đề 001.", parent=window)
+            return
         try:
             speed = float(speed_var.get())
             bitrate = int(bitrate_var.get())
         except ValueError:
             messagebox.showerror("HSKK3", "Speed hoặc bitrate không hợp lệ.", parent=window)
-            return
-        if exam_var.get().strip() != "001":
-            messagebox.showerror("HSKK3", "Giai đoạn này chỉ xuất đề 001.", parent=window)
             return
         engine = HSKK3_GOOGLE_ENGINE
         voice = HSKK3_FEMALE_VOICE
@@ -257,9 +279,9 @@ def open_hskk30_audio_popup(
         if validate_button is not None:
             validate_button.configure(state="disabled")
         progress_var.set(0)
-        status_var.set("Đang xuất HSKK3 package golden 001…")
+        status_var.set(f"Đang xuất package HSKK3 đề {selected_exam:03d}…")
         append_log(
-            f"Bắt đầu package HSKK3-001 · {mode} · Google Cloud TTS · "
+            f"Bắt đầu package HSKK3-{selected_exam:03d} · {mode} · Google Cloud TTS · "
             f"nữ={voices_by_gender['FEMALE']} · nam={voices_by_gender['MALE']} · "
             f"{speed:.2f}x · {bitrate} kbps"
         )
@@ -287,26 +309,26 @@ def open_hskk30_audio_popup(
                     tts_provider=tts_provider,
                     asset_zip_path=asset_zip_var.get().strip(),
                     source_audio_path=sample_audio_var.get().strip(),
-                    exam_numbers=(int(exam_var.get()),),
+                    exam_numbers=(selected_exam,),
                     progress_callback=progress,
                 )
                 qa_copy = None
                 if export_full_qa_var.get():
                     qa_copy = copy_approved_full_to_qa_folder(output_var.get().strip())
                 message = (
-                    f"Package golden 001: {report.get('status')}\n"
+                    f"Package HSKK3-{selected_exam:03d}: {report.get('status')}\n"
                     f"Fixed assets: {report.get('fixed_asset_count', 0)}\n"
                     f"Questions: {report.get('question_file_count', 0)}\n"
                     f"Answers: {report.get('answer_file_count', 0)}\n"
                     f"M4A trong đề: {report.get('exam_m4a_count', 0)}\n"
-                    f"TTS mới: {report.get('tts_new_calls', 0)} · PCM cache reuse: {report.get('question_cache_reused', 0)}\n"
+                    f"TTS mới: {report.get('tts_new_calls', 0)} · PCM cache reuse: câu hỏi {report.get('question_cache_reused', 0)}, đáp án {report.get('answer_cache_reused', 0)}\n"
                     f"Manifest: {report.get('manifest_file', report.get('fixed_assets_manifest'))}\n"
                     f"QA report: {report.get('qa_report_file', 'fixed_assets/manifest.json')}"
                 )
                 if qa_copy:
                     message += f"\n\nFull golden QA copy: {qa_copy['qa_root']} (ngoài release package)"
-                append_log("Package golden 001 completed; production batch remains locked")
-                window.after(0, lambda: status_var.set("Golden package 001 hoàn tất; batch vẫn khóa."))
+                append_log(f"Package HSKK3-{selected_exam:03d} completed; multi-exam batch remains locked")
+                window.after(0, lambda: status_var.set(f"Package đề {selected_exam:03d} hoàn tất; batch nhiều đề vẫn khóa."))
                 window.after(0, lambda: set_preview(message))
                 window.after(0, lambda: progress_var.set(100))
                 window.after(0, lambda: messagebox.showinfo("HSKK3 package golden", message, parent=window))
@@ -372,7 +394,7 @@ def open_hskk30_audio_popup(
     ):
         ttk.Radiobutton(mode_frame, text=label, variable=mode_var, value=value).pack(side="left", padx=(0, 12))
     ttk.Label(settings, text="Đề").grid(row=1, column=0, sticky="w", pady=(6, 0))
-    exam_combo = ttk.Combobox(settings, textvariable=exam_var, values=("001",), state="readonly", width=8)
+    exam_combo = ttk.Combobox(settings, textvariable=exam_var, values=(), state="disabled", width=8)
     exam_combo.grid(row=1, column=1, sticky="w", pady=(6, 0))
     ttk.Label(settings, text="Speed questions / answers riêng").grid(row=1, column=2, sticky="e", padx=(12, 4), pady=(6, 0))
     ttk.Entry(settings, textvariable=speed_var, state="readonly", width=8).grid(row=1, column=3, sticky="w", pady=(6, 0))
@@ -382,7 +404,7 @@ def open_hskk30_audio_popup(
     ttk.Entry(settings, textvariable=voice_var, state="readonly").grid(row=2, column=3, sticky="ew", pady=(6, 0))
     ttk.Label(settings, text="Bitrate AAC-LC").grid(row=3, column=0, sticky="w", pady=(6, 0))
     ttk.Entry(settings, textvariable=bitrate_var, state="readonly", width=8).grid(row=3, column=1, sticky="w", pady=(6, 0))
-    ttk.Label(settings, text="001 là golden duy nhất; 002–030 khóa đến khi duyệt.").grid(row=3, column=2, columnspan=2, sticky="w", pady=(6, 0))
+    ttk.Label(settings, text="Mỗi lượt chỉ xuất một đề; chọn mã đề sau validation.").grid(row=3, column=2, columnspan=2, sticky="w", pady=(6, 0))
     ttk.Checkbutton(
         settings,
         text="Sao chép full golden đã duyệt vào thư mục QA riêng (mặc định tắt)",
@@ -393,8 +415,12 @@ def open_hskk30_audio_popup(
     controls.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(6, 4))
     validate_button = ttk.Button(controls, text="Validation + Preview 30 đề", command=run_validation)
     validate_button.pack(side="left")
-    golden_button = ttk.Button(controls, text="Xuất golden package 001", command=run_golden, state="disabled")
+    golden_button = ttk.Button(controls, text="Xuất package đề đang chọn", command=run_golden, state="disabled")
     golden_button.pack(side="left", padx=8)
+    exam_combo.bind(
+        "<<ComboboxSelected>>",
+        lambda _event: golden_button.configure(text=f"Xuất package đề {exam_var.get().strip()}"),
+    )
     ttk.Label(controls, textvariable=status_var).pack(side="left", padx=8)
     progressbar = ttk.Progressbar(outer, variable=progress_var, maximum=100, mode="determinate")
     progressbar.grid(row=11, column=0, columnspan=3, sticky="ew", pady=(2, 6))

@@ -6,6 +6,7 @@ from pipelines.hskk30_package import (
     FIXED_ASSET_CUTS,
     SAMPLE_QUESTION_CUT_MS,
     _build_exam_events,
+    available_hskk3_exam_numbers,
     build_hskk3_package,
     replay_hskk3_package,
 )
@@ -102,9 +103,20 @@ class Hskk30PackageTests(unittest.TestCase):
             self.assertTrue(replay["part3_question_mock_audio_off"])
             self.assertGreater(replay["scheduled_duration_ms"], 700_000)
 
+    def test_selector_lists_validated_exam_ordinals(self):
+        report = {
+            "exams": {
+                "HSKK3-01": {"exam_number": 1},
+                "HSKK3-03": {"exam_number": 3},
+            }
+        }
+        self.assertEqual((1, 3), available_hskk3_exam_numbers(report))
+        report["exams"]["duplicate"] = {"exam_number": 3}
+        self.assertEqual((), available_hskk3_exam_numbers(report))
+
     def test_batch_selection_is_locked_before_any_output(self):
         with tempfile.TemporaryDirectory() as temporary:
-            with self.assertRaisesRegex(ValueError, "batch nhiều đề đang khóa"):
+            with self.assertRaisesRegex(ValueError, "batch nhiều đề vẫn khóa"):
                 build_hskk3_package(
                     {"status": "PASS"},
                     Path(temporary) / "output",

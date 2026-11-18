@@ -1,6 +1,6 @@
 # HSKK3 package cho Speaking Engine
 
-## Cấu trúc golden 001
+## Cấu trúc golden 001 đã xuất
 
 Golden mới nằm dưới `output/hskk3/` (thư mục output bị Git ignore):
 
@@ -52,3 +52,11 @@ Audio không chứa các khoảng silence dài. `qa-report.json` dựng lại l�
 - `tests.test_hskk30_audio` và `tests.test_hskk30_package` được dùng cho regression HSKK. Regression HSK1–9 được thực hiện theo yêu cầu tại lượt này; kết quả cuối được ghi trong review record.
 
 Không có batch 30 đề, upload R2, deploy hoặc sửa repo Flutter trong golden này. Full QA tùy chọn (nếu bật trong UI) copy hai full file đã duyệt sang `output/hskk3-qa-full/`, nằm ngoài package phát hành; mặc định tắt.
+
+## Import workbook và xuất một đề trong app
+
+- Popup `HSKK 3.0 – Khẩu ngữ` cho chọn cặp Excel ở bất kỳ thư mục nào. Workbook phải giữ schema HSKK3 hiện hành: 30 mã đề, 450 dòng mỗi file, Q1–15 mỗi đề; parser ghép theo mã đề + số câu và kiểm tra đủ điều kiện trước TTS.
+- Khi validation PASS, danh sách mã đề 001–030 lấy từ chính workbook. Mỗi lần chỉ chọn và xuất một mã đề; thao tác export không tự chạy hàng loạt.
+- Package mode xuất `hskk3-30-NNN/{questions,answers,manifest.json,qa-report.json}`. Mã 001 từ workbook đã duyệt giữ nguyên 15 audio đáp án đã duyệt; workbook khác hoặc mã đề khác tổng hợp 15 câu trả lời bằng Google PCM và encode AAC-LC một lần ở 1.00x. Questions Q1–8 tiếp tục dùng chung PCM cache khi text/voice/speed trùng.
+- Nếu output đã chứa cùng mã đề nhưng hash workbook khác, app dừng và yêu cầu chọn output folder mới, không ghi đè âm thanh cũ. Batch nhiều mã đề trong một lần chạy vẫn bị khóa.
+- Các fixed asset mới vẫn là review candidates; manifest giữ `production_batch_approved=false` cho mọi mã đề.

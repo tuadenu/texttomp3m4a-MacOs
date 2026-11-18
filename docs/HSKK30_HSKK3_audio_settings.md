@@ -34,14 +34,14 @@
 
 - Bộ fixed assets có 19 file; hai clip hậu tố `_REVIEW` đã được đối chiếu bằng ASR với PDF/transcript và không nhận ra câu hỏi riêng của đề mẫu.
 - Trạng thái hiện vẫn là `ASR_ONLY_USER_LISTEN_REQUIRED`: ranh giới cắt REVIEW chưa được người dùng xác nhận nghe trên golden mới.
-- Chỉ xuất golden 001. `production_batch_approved=false`; không batch HSKK3 30 đề, không bật HSKK4–9, không upload/deploy cho đến khi người dùng nghe duyệt.
+- Sau validation, cho phép chọn và xuất từng đề HSKK3 riêng lẻ từ workbook. Không chạy nhiều đề trong một lần; `production_batch_approved=false`, HSKK4–9 vẫn khóa và không upload/deploy.
 
 ## Package mới cho Speaking Engine
 
-- Module đóng gói riêng: `pipelines/hskk30_package.py`; UI HSKK chọn fixed assets, questions, answers hoặc package + manifest. HSK listening pipeline không thay đổi.
+- Module đóng gói riêng: `pipelines/hskk30_package.py`; UI HSKK nhập cặp Excel từ bất kỳ thư mục nào nếu giữ đúng schema 30×15, chọn một trong các mã 001–030, rồi chọn fixed assets, questions, answers hoặc package + manifest. HSK listening pipeline không thay đổi.
 - Output mới: `output/hskk3/fixed_assets/` và `output/hskk3/hskk3-30-001/{questions,answers,manifest.json,qa-report.json}`. Mỗi đề trong package mode có đúng 25 M4A; không có questions Q9–13 và không có `full/`.
 - Fixed assets tách thành 43 event candidate cắt từ MP3 mẫu 320 kbps. Bản 19 asset/ZIP 32 kbps cũ không bị sửa và không dùng làm nguồn cắt mới. Xem [bảng mốc cắt và trạng thái review](HSKK30_HSKK3_fixed_asset_cut_review.md).
 - Questions Q1–8 giữ 1.00x và gain nữ −3.9 dB/nam −4.5 dB; tám PCM cache dùng lại. Q14 nam/Q15 nữ được tạo từ câu hỏi workbook với speed 1.00x; hai cache chưa có nên có đúng hai lượt TTS mới.
-- Answers Q1–15 lấy từ file lẻ đã duyệt, copy nguyên byte và giữ 1.00x. File tổng hợp 0.90x không nằm trong package; full golden cũ vẫn nguyên vẹn.
+- Answers Q1–15 của workbook/mã 001 đã duyệt được copy nguyên byte ở 1.00x. Với workbook hoặc mã đề khác, 15 đáp án được tổng hợp từ nội dung Excel qua cùng Google PCM/AAC profile ở 1.00x; file tổng hợp 0.90x không nằm trong package.
 - Manifest schema `1.0.0` dùng relative paths; `read_part3_questions_in_mock_exam=false`, đáp án không tự phát trong mock. Countdown, active-to-active reference và natural head/tail tách riêng để tránh double-gap.
-- Bộ fixed cuts và package mới cần bạn nghe duyệt. Golden cũ đã được duyệt về giọng, gain, cấu trúc/timing và tốc độ đáp án; cổng batch cho cấu trúc mới vẫn đóng (`production_batch_approved=false`).
+- Bộ fixed cuts mới vẫn cần bạn nghe duyệt. Golden cũ đã được duyệt về giọng, gain, cấu trúc/timing và tốc độ đáp án; mỗi export ghi trạng thái review và `production_batch_approved=false`. Chỉ một mã đề được xuất mỗi lượt.
