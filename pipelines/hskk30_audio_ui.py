@@ -21,11 +21,15 @@ from pipelines.hskk30_audio import (
     HSKK3_GOOGLE_ENGINE,
     HSKK3_LEVELS,
     HSKK3_MALE_VOICE,
-    build_hskk3_golden,
     format_hskk3_validation_report,
     inspect_hskk3_asset_archive,
     inspect_hskk3_reference_documents,
     validate_hskk3_workbooks,
+)
+from pipelines.hskk30_package import (
+    FIXED_ASSET_CUTS,
+    build_hskk3_package,
+    copy_approved_full_to_qa_folder,
 )
 
 
@@ -44,7 +48,7 @@ def open_hskk30_audio_popup(
     window.grab_set()
 
     level_var = tk.StringVar(value="HSK3")
-    mode_var = tk.StringVar(value="both")
+    mode_var = tk.StringVar(value="package")
     exam_var = tk.StringVar(value="001")
     exam_path_var = tk.StringVar(value=str(HSKK3_DEFAULT_EXAM_SOURCE))
     answer_path_var = tk.StringVar(value=str(HSKK3_DEFAULT_ANSWER_SOURCE))
@@ -55,6 +59,7 @@ def open_hskk30_audio_popup(
     output_var = tk.StringVar(value=str(BASE_DIR / "output" / "hskk3"))
     speed_var = tk.StringVar(value="1.00")
     bitrate_var = tk.StringVar(value="96")
+    export_full_qa_var = tk.BooleanVar(value=False)
     engine_var = tk.StringVar(value=HSKK3_GOOGLE_ENGINE)
     voice_var = tk.StringVar(value="")
     voices_by_gender = {"FEMALE": HSKK3_FEMALE_VOICE, "MALE": HSKK3_MALE_VOICE}
@@ -233,8 +238,6 @@ def open_hskk30_audio_popup(
             messagebox.showerror("HSKK3", "Hãy chạy validation và cần PASS trước khi xuất golden.", parent=window)
             return
         mode = mode_var.get()
-        export_exam = mode in {"exam", "both"}
-        export_answers = mode in {"answers", "both"}
         try:
             speed = float(speed_var.get())
             bitrate = int(bitrate_var.get())
@@ -254,15 +257,19 @@ def open_hskk30_audio_popup(
         if validate_button is not None:
             validate_button.configure(state="disabled")
         progress_var.set(0)
-        status_var.set("Đang xuất golden 001…")
+        status_var.set("Đang xuất HSKK3 package golden 001…")
         append_log(
-            f"Bắt đầu golden HSKK3-001 · {mode} · Google Cloud TTS · "
+            f"Bắt đầu package HSKK3-001 · {mode} · Google Cloud TTS · "
             f"nữ={voices_by_gender['FEMALE']} · nam={voices_by_gender['MALE']} · "
             f"{speed:.2f}x · {bitrate} kbps"
         )
 
         progress_state = {"count": 0}
-        total_steps = (30 if export_answers else 0) + (8 if export_exam else 0)
+        total_steps = (
+            (len(FIXED_ASSET_CUTS) if mode in {"fixed_assets", "package"} else 0)
+            + (10 if mode in {"questions", "package"} else 0)
+            + (15 if mode in {"answers", "package"} else 0)
+        )
 
         def progress(message: str) -> None:
             progress_state["count"] += 1
@@ -273,35 +280,36 @@ def open_hskk30_audio_popup(
 
         def worker():
             try:
-                report = build_hskk3_golden(
+                report = build_hskk3_package(
                     workbook_report,
-                    asset_zip_var.get().strip(),
-                    sample_audio_var.get().strip(),
                     output_var.get().strip(),
-                    engine=engine,
-                    voice=voice,
-                    voices_by_gender=voices_by_gender,
-                    speed=speed,
-                    bitrate_kbps=bitrate,
+                    mode=mode,
                     tts_provider=tts_provider,
-                    export_exam=export_exam,
-                    export_answers=export_answers,
-                    read_part3_questions=False,
-                    sample_pdf_path=sample_pdf_var.get().strip(),
-                    sample_transcript_path=transcript_var.get().strip(),
+                    asset_zip_path=asset_zip_var.get().strip(),
+                    source_audio_path=sample_audio_var.get().strip(),
+                    exam_numbers=(int(exam_var.get()),),
                     progress_callback=progress,
                 )
-                files = []
-                if report.get("exam_audio"):
-                    files.append(report["exam_audio"]["output_file"])
-                if report.get("answer_audio"):
-                    files.extend(report["answer_audio"]["output_files"])
-                message = "Golden 001 hoàn tất:\n" + "\n".join(files) + f"\n\nTimeline/report: {report['report_file']}"
-                append_log("Golden 001 completed")
-                window.after(0, lambda: status_var.set("Golden 001 hoàn tất; không có batch."))
+                qa_copy = None
+                if export_full_qa_var.get():
+                    qa_copy = copy_approved_full_to_qa_folder(output_var.get().strip())
+                message = (
+                    f"Package golden 001: {report.get('status')}\n"
+                    f"Fixed assets: {report.get('fixed_asset_count', 0)}\n"
+                    f"Questions: {report.get('question_file_count', 0)}\n"
+                    f"Answers: {report.get('answer_file_count', 0)}\n"
+                    f"M4A trong đề: {report.get('exam_m4a_count', 0)}\n"
+                    f"TTS mới: {report.get('tts_new_calls', 0)} · PCM cache reuse: {report.get('question_cache_reused', 0)}\n"
+                    f"Manifest: {report.get('manifest_file', report.get('fixed_assets_manifest'))}\n"
+                    f"QA report: {report.get('qa_report_file', 'fixed_assets/manifest.json')}"
+                )
+                if qa_copy:
+                    message += f"\n\nFull golden QA copy: {qa_copy['qa_root']} (ngoài release package)"
+                append_log("Package golden 001 completed; production batch remains locked")
+                window.after(0, lambda: status_var.set("Golden package 001 hoàn tất; batch vẫn khóa."))
                 window.after(0, lambda: set_preview(message))
                 window.after(0, lambda: progress_var.set(100))
-                window.after(0, lambda: messagebox.showinfo("HSKK3 golden", message, parent=window))
+                window.after(0, lambda: messagebox.showinfo("HSKK3 package golden", message, parent=window))
             except Exception as exc:
                 append_log(f"Golden error: {exc}", error=True)
                 window.after(0, lambda exc=exc: status_var.set(f"Golden error: {exc}"))
@@ -353,29 +361,39 @@ def open_hskk30_audio_popup(
     settings = ttk.LabelFrame(outer, text="Cấu hình xuất", padding=8)
     settings.grid(row=9, column=0, columnspan=3, sticky="ew", pady=(8, 4))
     settings.columnconfigure(1, weight=1)
-    ttk.Label(settings, text="Chế độ").grid(row=0, column=0, sticky="w")
+    ttk.Label(settings, text="Chế độ xuất").grid(row=0, column=0, sticky="w")
     mode_frame = ttk.Frame(settings)
     mode_frame.grid(row=0, column=1, columnspan=3, sticky="w")
-    for label, value in (("Audio đề thi", "exam"), ("Audio đáp án", "answers"), ("Cả đề thi và đáp án", "both")):
+    for label, value in (
+        ("Fixed assets dùng chung", "fixed_assets"),
+        ("Questions", "questions"),
+        ("Answers", "answers"),
+        ("Package + manifest", "package"),
+    ):
         ttk.Radiobutton(mode_frame, text=label, variable=mode_var, value=value).pack(side="left", padx=(0, 12))
     ttk.Label(settings, text="Đề").grid(row=1, column=0, sticky="w", pady=(6, 0))
     exam_combo = ttk.Combobox(settings, textvariable=exam_var, values=("001",), state="readonly", width=8)
     exam_combo.grid(row=1, column=1, sticky="w", pady=(6, 0))
-    ttk.Label(settings, text="Speed").grid(row=1, column=2, sticky="e", padx=(12, 4), pady=(6, 0))
-    ttk.Spinbox(settings, textvariable=speed_var, from_=0.50, to=2.00, increment=0.05, width=8).grid(row=1, column=3, sticky="w", pady=(6, 0))
+    ttk.Label(settings, text="Speed questions / answers riêng").grid(row=1, column=2, sticky="e", padx=(12, 4), pady=(6, 0))
+    ttk.Entry(settings, textvariable=speed_var, state="readonly", width=8).grid(row=1, column=3, sticky="w", pady=(6, 0))
     ttk.Label(settings, text="Engine HSKK (khóa)").grid(row=2, column=0, sticky="w", pady=(6, 0))
     ttk.Entry(settings, textvariable=engine_var, state="readonly").grid(row=2, column=1, sticky="ew", pady=(6, 0))
     ttk.Label(settings, text="Voice HSKK (khóa)").grid(row=2, column=2, sticky="e", padx=(12, 4), pady=(6, 0))
     ttk.Entry(settings, textvariable=voice_var, state="readonly").grid(row=2, column=3, sticky="ew", pady=(6, 0))
-    ttk.Label(settings, text="Bitrate AAC").grid(row=3, column=0, sticky="w", pady=(6, 0))
-    ttk.Combobox(settings, textvariable=bitrate_var, values=("64", "96", "128", "160", "192"), state="readonly", width=8).grid(row=3, column=1, sticky="w", pady=(6, 0))
-    ttk.Label(settings, text="Part 3 questions: không đọc (đối chiếu MP3/PDF)").grid(row=3, column=2, columnspan=2, sticky="w", pady=(6, 0))
+    ttk.Label(settings, text="Bitrate AAC-LC").grid(row=3, column=0, sticky="w", pady=(6, 0))
+    ttk.Entry(settings, textvariable=bitrate_var, state="readonly", width=8).grid(row=3, column=1, sticky="w", pady=(6, 0))
+    ttk.Label(settings, text="001 là golden duy nhất; 002–030 khóa đến khi duyệt.").grid(row=3, column=2, columnspan=2, sticky="w", pady=(6, 0))
+    ttk.Checkbutton(
+        settings,
+        text="Sao chép full golden đã duyệt vào thư mục QA riêng (mặc định tắt)",
+        variable=export_full_qa_var,
+    ).grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
 
     controls = ttk.Frame(outer)
     controls.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(6, 4))
     validate_button = ttk.Button(controls, text="Validation + Preview 30 đề", command=run_validation)
     validate_button.pack(side="left")
-    golden_button = ttk.Button(controls, text="Xuất golden đề 001", command=run_golden, state="disabled")
+    golden_button = ttk.Button(controls, text="Xuất golden package 001", command=run_golden, state="disabled")
     golden_button.pack(side="left", padx=8)
     ttk.Label(controls, textvariable=status_var).pack(side="left", padx=8)
     progressbar = ttk.Progressbar(outer, variable=progress_var, maximum=100, mode="determinate")
