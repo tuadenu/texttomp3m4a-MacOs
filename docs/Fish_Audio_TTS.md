@@ -18,13 +18,17 @@ variables with the same IDs can override them.
 ## API configuration
 
 Keep `FISH_API_KEY` in the ignored repository-root `.env` file or in the process
-environment. Never commit the key. The app uses model `s3-pro`, `normal` latency,
+environment. Never commit the key. The app uses `s3-pro-free`, `normal` latency,
 and the selected speed (0.85x for **Chậm**, 1.00x for **Bình thường**).
 
-Fish Audio charges the API by input UTF-8 bytes. The current listed `s3-pro` rate
-is $15 per million UTF-8 bytes, without a monthly subscription requirement. The
-model and pricing can change; check the [Fish Audio API pricing](https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits)
-before large exports.
+`s3-pro` remains recorded as `FISH_AUDIO_MODEL_PAID_BACKUP` for a deliberate
+manual switch if the free endpoint is no longer usable. The app does not
+automatically fall back to the paid model, so a free-model error cannot trigger
+an unexpected charge. Fish Audio describes `s3-pro-free` as the same S3 Pro
+model without enterprise guarantees such as TTFA, DPA, and ZDR. Check the
+[Fish Audio model and pricing page](https://fish.audio/blog/fish-audio-s3-pro/)
+and [API pricing](https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits)
+before changing models or making large exports.
 
 The shared config and adapter are isolated in `pipelines/fish_audio_config.py`
 and `pipelines/fish_audio_tts.py` so HSKK and HSK exporters can reuse them without

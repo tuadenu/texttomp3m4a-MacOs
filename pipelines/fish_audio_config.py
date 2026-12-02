@@ -9,7 +9,10 @@ from typing import Any, Dict
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 FISH_AUDIO_ENGINE = "Fish Audio"
-FISH_AUDIO_MODEL = "s3-pro"
+# Use the no-cost S3 Pro endpoint by default. Keep the paid model recorded for
+# a deliberate manual switch if Fish Audio retires or limits the free endpoint.
+FISH_AUDIO_MODEL_PAID_BACKUP = "s3-pro"
+FISH_AUDIO_MODEL = "s3-pro-free"
 FISH_AUDIO_LATENCY = "normal"
 
 DEFAULT_HSKK_FISH_VOICE_MALE_ID = "01a80431be60434bbc7a71ff14181abc"
