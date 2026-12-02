@@ -19,3 +19,5 @@ python-docx
 python-pptx
 PyPDF2
 google-cloud-texttospeech
+fish-audio-sdk[utils]>=1.0.0
+python-dotenv>=1.0.0

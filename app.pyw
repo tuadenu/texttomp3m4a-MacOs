@@ -75,7 +75,15 @@ from pipelines.hsk30_audio import (
     phase1_output_filename,
 )
 from pipelines.hskk30_audio_ui import open_hskk30_audio_popup as show_hskk30_audio_popup
-from pipelines.hskk30_tts import synthesize_hskk3_pcm as _synthesize_hskk3_pcm
+from pipelines.hskk30_tts import (
+    synthesize_hskk3_pcm as _synthesize_hskk3_pcm,
+)
+from pipelines.fish_audio_tts import synthesize_fish_mp3 as _synthesize_fish_mp3
+from pipelines.fish_audio_config import (
+    FISH_AUDIO_ENGINE,
+    FISH_AUDIO_VOICE_LABELS,
+    load_fish_audio_config,
+)
 from pipelines.hsk79_audio import (
     HSK30_HSK79_SOURCE,
     HSK79_BATCH_APPROVED,
@@ -675,6 +683,21 @@ def tao_file_mp3(text, lang="vi", voice="Mặc định", toc_do="Bình thường
             file_out=out_path,
         )
 
+    def _fish_voice_id(voice_value):
+        fish_config = load_fish_audio_config()
+        voices = fish_config["voices_by_gender"]
+        selected = str(voice_value or "").strip()
+        selected_norm = selected.casefold()
+        if selected in voices.values():
+            return selected
+        if selected_norm in {"nữ", "female"} or "nữ" in selected_norm or "female" in selected_norm:
+            return voices["FEMALE"]
+        if selected_norm in {"nam", "male"} or "nam" in selected_norm or "male" in selected_norm:
+            return voices["MALE"]
+        if "hội thoại" in selected_norm:
+            return voices["FEMALE"] if "nữ - 1 câu nam" in selected_norm else voices["MALE"]
+        raise ValueError("Fish Audio cần chọn Nam, Nữ hoặc chế độ hội thoại trong mục Giọng đọc.")
+
     try:
         #slow = (toc_do == "Chậm")
         # Nếu là tiếng Việt thì luôn tốc độ bình thường
@@ -701,6 +724,21 @@ def tao_file_mp3(text, lang="vi", voice="Mặc định", toc_do="Bình thường
             return
 
         engine_norm = (engine or "gTTS").strip().lower()
+
+        # ================= Fish Audio =================
+        if engine_norm == FISH_AUDIO_ENGINE.casefold():
+            if not lang_clean.startswith("zh") and not lang_clean.startswith("cmn"):
+                raise ValueError("Hai giọng clone Fish Audio hiện cấu hình cho tiếng Trung; hãy chọn Tiếng Trung.")
+            reference_id = _fish_voice_id(voice)
+            fish_speed = 0.85 if slow else 1.0
+            _synthesize_fish_mp3(
+                spoken_text,
+                reference_id=reference_id,
+                speed=fish_speed,
+                output_path=file_out,
+            )
+            print(f"✅ Đã tạo file bằng Fish Audio ({FISH_AUDIO_VOICE_LABELS['FEMALE' if reference_id == load_fish_audio_config()['voices_by_gender']['FEMALE'] else 'MALE']}): {file_out}")
+            return
 
         # ================= Amazon Polly =================
         if engine_norm == "polly":
@@ -2577,12 +2615,17 @@ def mo_popup_chon_lang(mo_tu_ben_ngoai=False):
             config["VOCAB_TTS_CONFIG_CONFIRMED"] = bool(vocab_tts_confirmed_var.get())
             _write_app_config()
             engine_status_var.set(f"Đang lưu: {combo_engine.get()}")
+            update_fish_voice_status()
         except Exception as exc:
             print(f"⚠ Không lưu được cấu hình xuất: {exc}")
 
 
-    tk.Label(option_frame, text="Engine (Google Cloud TTS / gTTS / Polly):", bg="#f8fff8").pack(anchor="w", padx=10, pady=(8, 2))
-    combo_engine = ttk.Combobox(option_frame, values=["Google Cloud TTS", "gTTS", "Polly"], state="readonly")
+    tk.Label(option_frame, text="Engine (Google Cloud TTS / gTTS / Polly / Fish Audio):", bg="#f8fff8").pack(anchor="w", padx=10, pady=(8, 2))
+    combo_engine = ttk.Combobox(
+        option_frame,
+        values=["Google Cloud TTS", "gTTS", "Polly", FISH_AUDIO_ENGINE],
+        state="readonly",
+    )
     combo_engine.set(_load_ui_tts_engine_from_config())
     combo_engine.pack(fill="x", padx=10, pady=2)
     engine_status_var = tk.StringVar(value=f"Đang lưu: {combo_engine.get()}")
@@ -2614,6 +2657,39 @@ def mo_popup_chon_lang(mo_tu_ben_ngoai=False):
     )
     combo_giong_popup.set(config.get("VOCAB_TTS_VOICE", "Hội thoại 1 câu nam - 1 câu nữ"))
     combo_giong_popup.pack(fill="x", padx=10, pady=2)
+
+    fish_voice_status_var = tk.StringVar(value="")
+    fish_voice_status_label = tk.Label(
+        option_frame,
+        textvariable=fish_voice_status_var,
+        bg="#f8fff8",
+        fg="#2f5f2f",
+        wraplength=360,
+        justify="left",
+    )
+    fish_voice_status_label.pack(anchor="w", padx=10, pady=(0, 4))
+
+    def update_fish_voice_status():
+        try:
+            fish_config = load_fish_audio_config()
+            voices = fish_config["voices_by_gender"]
+            current_engine = combo_engine.get().strip()
+            selection = combo_giong_popup.get().strip()
+            if current_engine == FISH_AUDIO_ENGINE:
+                mode_text = f"Đang chọn: {selection or 'chưa chọn'}"
+                key_text = "API key đã cấu hình" if fish_config["api_key"] else "thiếu FISH_API_KEY trong .env"
+                fish_voice_status_var.set(
+                    f"Fish Audio {fish_config['model']} · tiếng Trung · {key_text} · Chậm 0,85x / Bình thường 1,00x\n"
+                    f"{mode_text}\n"
+                    f"Nam: {FISH_AUDIO_VOICE_LABELS['MALE']} ({voices['MALE']})\n"
+                    f"Nữ: {FISH_AUDIO_VOICE_LABELS['FEMALE']} ({voices['FEMALE']})"
+                )
+            else:
+                fish_voice_status_var.set("Fish Audio sẵn sàng cho tiếng Trung · giọng clone Nam/Nữ đã lưu trong .env.")
+        except Exception as exc:
+            fish_voice_status_var.set(f"Không đọc được cấu hình Fish Audio: {exc}")
+
+    update_fish_voice_status()
 
     vocab_tts_confirmed_var = tk.BooleanVar(
         value=str(config.get("VOCAB_TTS_CONFIG_CONFIRMED", "false")).strip().lower() in {"1", "true", "yes"}
@@ -3998,6 +4074,7 @@ def mo_popup_chon_lang(mo_tu_ben_ngoai=False):
         engine = combo_engine.get()
         _save_ui_tts_engine_to_config(engine)
         engine_status_var.set(f"Đang lưu: {engine}")
+        update_fish_voice_status()
 
         # ✅ Cập nhật toàn bộ list
         for idx, lang in enumerate(selected_lang_list):
