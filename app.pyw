@@ -75,6 +75,7 @@ from pipelines.hsk30_audio import (
     phase1_output_filename,
 )
 from pipelines.hskk30_audio_ui import open_hskk30_audio_popup as show_hskk30_audio_popup
+from pipelines.hskk6_audio_ui import open_hskk6_audio_popup as show_hskk6_audio_popup
 from pipelines.hskk30_tts import (
     synthesize_hskk3_pcm as _synthesize_hskk3_pcm,
 )
@@ -3946,6 +3947,13 @@ def mo_popup_chon_lang(mo_tu_ben_ngoai=False):
             popup,
             set_popup_icon,
             _get_hsk30_audio_context,
+            synthesize_hskk3_pcm,
+        )
+
+    def open_hskk6_popup():
+        show_hskk6_audio_popup(
+            popup,
+            set_popup_icon,
             synthesize_hskk3_pcm,
         )
 
@@ -8335,6 +8343,13 @@ def mo_popup_chon_lang(mo_tu_ben_ngoai=False):
         bg="#eaf6ff",
         command=open_hskk30_popup,
     ).grid(row=5, column=0, padx=3, pady=4, sticky="ew", ipady=2)
+
+    tk.Button(
+        button_grid,
+        text="HSKK6 3.0 – Khẩu ngữ",
+        bg="#eaf6ff",
+        command=open_hskk6_popup,
+    ).grid(row=5, column=1, padx=3, pady=4, sticky="ew", ipady=2)
 
     tk.Button(
         button_grid,

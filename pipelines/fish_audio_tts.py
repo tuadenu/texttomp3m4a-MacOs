@@ -34,7 +34,6 @@ def synthesize_fish_mp3(
 
     try:
         import hashlib
-        import httpx
         from fishaudio import FishAudio
         from fishaudio.exceptions import (
             AuthenticationError,
@@ -49,10 +48,7 @@ def synthesize_fish_mp3(
     client_key = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
     client = _CLIENTS.get(client_key)
     if client is None:
-        client = FishAudio(
-            api_key=api_key,
-            httpx_client=httpx.Client(timeout=180.0),
-        )
+        client = FishAudio(api_key=api_key, timeout=180.0)
         _CLIENTS[client_key] = client
 
     try:

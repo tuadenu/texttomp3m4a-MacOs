@@ -27,11 +27,18 @@ from openpyxl import load_workbook
 from pydub import AudioSegment
 from pydub.silence import detect_nonsilent
 
+from pipelines.fish_audio_config import (
+    FISH_AUDIO_ENGINE,
+    FISH_AUDIO_LATENCY,
+    FISH_AUDIO_MODEL,
+    load_fish_audio_config,
+)
+
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 HSKK30_ROOT = BASE_DIR / "testdata" / "hskk" / "hskk3"
-HSKK3_DEFAULT_EXAM_SOURCE = HSKK30_ROOT / unicodedata.normalize("NFD", "audio đề thi hsk 3 30.xlsx")
-HSKK3_DEFAULT_ANSWER_SOURCE = HSKK30_ROOT / unicodedata.normalize("NFD", "audio đáp án hskk 3-30.xlsx")
+HSKK3_DEFAULT_EXAM_SOURCE = HSKK30_ROOT / unicodedata.normalize("NFD", "audio-de-thi-hskk3.xlsx")
+HSKK3_DEFAULT_ANSWER_SOURCE = HSKK30_ROOT / unicodedata.normalize("NFD", "audio câu trả lời hskk 30.xlsx")
 HSKK3_DEFAULT_ASSET_ZIP = BASE_DIR / "assets" / "hskk30" / "hskk3" / "hskk3_30_fixed_assets_review_v1.zip"
 HSKK3_SAMPLE_ROOT = BASE_DIR / "assets" / "hskk30" / "hskk3"
 HSKK3_DEFAULT_SAMPLE_AUDIO = next(HSKK3_SAMPLE_ROOT.rglob("*.mp3"), HSKK3_SAMPLE_ROOT / "sample.mp3")
@@ -43,9 +50,31 @@ HSKK3_REVIEWED_TRANSCRIPT_SHA256 = "762698e692759d72d60c3439241f688bf5ae9abb5c5d
 HSKK3_GOOGLE_ENGINE = "Google Cloud TTS"
 HSKK3_FEMALE_VOICE = "cmn-CN-Standard-A"
 HSKK3_MALE_VOICE = "cmn-CN-Standard-C"
+HSKK3_FISH_ENGINE = FISH_AUDIO_ENGINE
+HSKK3_FISH_MODEL = FISH_AUDIO_MODEL
+HSKK3_FISH_LATENCY = FISH_AUDIO_LATENCY
+_FISH_AUDIO_CONFIG = load_fish_audio_config()
+HSKK3_FISH_VOICE_BY_GENDER = dict(_FISH_AUDIO_CONFIG["voices_by_gender"])
+HSKK3_QUESTION_SPEED = 0.7
+HSKK_POLLY_ENGINE = "Amazon Polly"
+HSKK_POLLY_VOICE = "Zhiyu"
+HSKK3_POLLY_ANSWER_CACHE_PROFILE = "hskk3_polly_standard_zhiyu_pcm16_48k_v1"
+HSKK_ANSWER_TTS_PROFILE_BY_LEVEL = {
+    level: {
+        "engine": HSKK_POLLY_ENGINE,
+        "engine_model": "standard",
+        "voice_id": HSKK_POLLY_VOICE,
+        "voice_gender": "FEMALE",
+        "speed": 1.0,
+        "target_loudness_lufs": -20.0,
+        "source_format": "PCM signed 16-bit little-endian, 16 kHz mono",
+        "cache_profile": HSKK3_POLLY_ANSWER_CACHE_PROFILE,
+    }
+    for level in ("HSK3", "HSK4", "HSK5", "HSK6", "HSK7–9")
+}
 HSKK3_VOICE_BY_GENDER = {
-    "FEMALE": HSKK3_FEMALE_VOICE,
-    "MALE": HSKK3_MALE_VOICE,
+    "FEMALE": HSKK3_FISH_VOICE_BY_GENDER["FEMALE"],
+    "MALE": HSKK3_FISH_VOICE_BY_GENDER["MALE"],
 }
 HSKK3_ANSWER_NUMBER_TEXTS = tuple(
     f"第{number}题" for number in ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二", "十三", "十四", "十五")
@@ -53,7 +82,9 @@ HSKK3_ANSWER_NUMBER_TEXTS = tuple(
 
 HSKK3_AUDIO_PROFILE = {
     "level": "HSKK3",
-    "engine": HSKK3_GOOGLE_ENGINE,
+    "engine": HSKK3_FISH_ENGINE,
+    "engine_model": HSKK3_FISH_MODEL,
+    "latency": HSKK3_FISH_LATENCY,
     "voice_by_gender": HSKK3_VOICE_BY_GENDER,
     "question_gender_rule": "odd=FEMALE, even=MALE",
     "container": "m4a",
@@ -61,7 +92,7 @@ HSKK3_AUDIO_PROFILE = {
     "bitrate_kbps": 96,
     "sample_rate_hz": 48000,
     "channels": 1,
-    "speed": 1.0,
+    "speed": HSKK3_QUESTION_SPEED,
     "true_peak_dbtp_max": -1.0,
     "speech_to_beep_ms": 2200,
     "repeat_pause_ms": 10580,
@@ -79,7 +110,7 @@ HSKK3_AUDIO_PROFILE = {
     # None means derive a voice-specific gain from the measured source reference.
     "exam_tts_gain_db_by_gender": {"FEMALE": None, "MALE": None},
     "answer_tts_gain_db_by_gender": {"FEMALE": None, "MALE": None},
-    "answer_number_voice": HSKK3_FEMALE_VOICE,
+    "answer_number_voice": HSKK3_FISH_VOICE_BY_GENDER["FEMALE"],
     "answer_number_gender": "FEMALE",
     "voice_reference_assets": tuple(
         [f"hskk3_q{question}_number.m4a" for question in range(2, 9)]
@@ -88,10 +119,21 @@ HSKK3_AUDIO_PROFILE = {
             "hskk3_q14_end_q15_prepare_REVIEW.m4a",
         ]
     ),
-    "cache_profile": "hskk3_google_linear16_48k_v2",
+    "cache_profile": "hskk3_fish_s21profree_wav_linear16_48k_v1",
     "read_part3_questions": False,
     "production_batch_approved": False,
 }
+
+# HSKK3 uses the cloned Fish voices. Other levels retain their current answer
+# profiles until their own source/audio setup is migrated.
+HSKK_ANSWER_TTS_PROFILE_BY_LEVEL["HSK3"].update({
+    "engine": HSKK3_FISH_ENGINE,
+    "engine_model": HSKK3_FISH_MODEL,
+    "voice_id": "gender_by_question_number",
+    "voice_gender": "FEMALE_MALE_ALTERNATING",
+    "source_format": "Fish Audio WAV decoded to PCM signed 16-bit, 48 kHz mono",
+    "cache_profile": HSKK3_AUDIO_PROFILE["cache_profile"],
+})
 
 # This verification is tied to the exact provisional archive and MP3 hashes.
 # A changed ZIP/source must be re-audited before it can be used for a golden.
@@ -374,17 +416,34 @@ def hskk3_question_gender(question_number: int) -> str:
 
 
 def _hskk3_voice_map(engine: str, voices_by_gender: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    if _plain(engine).casefold() != HSKK3_GOOGLE_ENGINE.casefold():
-        raise ValueError("HSKK3 chỉ dùng Google Cloud TTS; không fallback sang Polly hoặc gTTS.")
-    voice_map = dict(HSKK3_VOICE_BY_GENDER)
+    selected_engine = _plain(engine).casefold()
+    if selected_engine == HSKK3_FISH_ENGINE.casefold():
+        expected = dict(HSKK3_FISH_VOICE_BY_GENDER)
+    elif selected_engine == HSKK3_GOOGLE_ENGINE.casefold():
+        expected = {"FEMALE": HSKK3_FEMALE_VOICE, "MALE": HSKK3_MALE_VOICE}
+    else:
+        raise ValueError("HSKK3 chỉ hỗ trợ Fish Audio hoặc Google Cloud TTS; không fallback giữa engine.")
+    voice_map = dict(expected)
     if voices_by_gender:
         voice_map.update({str(key).upper(): _plain(value) for key, value in voices_by_gender.items()})
-    if voice_map != HSKK3_VOICE_BY_GENDER:
-        raise ValueError(
-            "HSKK3 voice mapping đã xác nhận là nữ Standard-A và nam Standard-C; "
-            "để đổi voice cần cập nhật riêng profile sau khi duyệt."
-        )
+    if set(voice_map) != {"FEMALE", "MALE"} or not all(voice_map.values()):
+        raise ValueError("HSKK3 cần đủ reference_id giọng nam và nữ.")
+    if selected_engine == HSKK3_GOOGLE_ENGINE.casefold() and voice_map != expected:
+        raise ValueError("Google Cloud TTS giữ nguyên cặp giọng HSKK3 Standard-A/Standard-C đã cấu hình.")
     return voice_map
+
+
+def _hskk3_answer_voice_map(engine: str, voices_by_gender: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Resolve the separately approved answer voice profile."""
+    if _plain(engine).casefold() == HSKK_POLLY_ENGINE.casefold():
+        expected = {"FEMALE": HSKK_POLLY_VOICE, "MALE": HSKK_POLLY_VOICE}
+        selected = dict(expected)
+        if voices_by_gender:
+            selected.update({str(key).upper(): _plain(value) for key, value in voices_by_gender.items()})
+        if selected != expected:
+            raise ValueError("Audio đáp án HSKK dùng Amazon Polly Standard Zhiyu, giọng nữ, cho mọi câu.")
+        return selected
+    return _hskk3_voice_map(engine, voices_by_gender)
 
 
 def validate_hskk3_workbooks(exam_path: str | Path, answer_path: str | Path) -> Dict[str, Any]:
@@ -419,9 +478,6 @@ def validate_hskk3_workbooks(exam_path: str | Path, answer_path: str | Path) -> 
                     "exam_text": exam_row["content"],
                     "answer_text": answer_row["content"],
                 })
-    if q1_q8_match_count != 240:
-        issues.append(f"Q1–8 đề/đáp án khớp {q1_q8_match_count}/240, cần đúng 240.")
-
     exam_blank_q9_q13 = sum(
         not row["content"]
         for questions in exam_index.values()
@@ -474,6 +530,10 @@ def validate_hskk3_workbooks(exam_path: str | Path, answer_path: str | Path) -> 
         "questions_per_exam": {key: len(value) for key, value in exam_index.items()},
         "q1_q8_match_count": q1_q8_match_count,
         "q1_q8_mismatches": q1_q8_mismatches,
+        "q1_q8_text_match_required": False,
+        "q1_q8_mismatch_policy": (
+            "Allowed: question audio uses exam workbook text; answer audio uses answer workbook text."
+        ),
         "exam_part2_blank_cells": exam_blank_q9_q13,
         "exam_part2_non_empty_cells": 150 - exam_blank_q9_q13,
         "answer_non_empty_content_count": answer_content_count,
@@ -722,7 +782,7 @@ def build_hskk3_exam(
     engine: str,
     voice: str = HSKK3_FEMALE_VOICE,
     voices_by_gender: Optional[Dict[str, str]] = None,
-    speed: float = 1.0,
+    speed: float = HSKK3_QUESTION_SPEED,
     bitrate_kbps: int = 96,
     tts_provider,
     cache_dir: Optional[str | Path] = None,
@@ -733,16 +793,7 @@ def build_hskk3_exam(
     """Build one review-only HSKK3 exam from the verified source cuts and PCM TTS."""
     if validation_report.get("status") != "PASS":
         raise ValueError("Không build HSKK3 khi validation hai Excel chưa PASS.")
-    if _plain(engine).casefold() != HSKK3_GOOGLE_ENGINE.casefold():
-        raise ValueError("HSKK3 chỉ dùng Google Cloud TTS; không fallback sang Polly hoặc gTTS.")
-    voice_map = dict(HSKK3_VOICE_BY_GENDER)
-    if voices_by_gender:
-        voice_map.update({str(key).upper(): _plain(value) for key, value in voices_by_gender.items()})
-    if voice_map != HSKK3_VOICE_BY_GENDER:
-        raise ValueError(
-            "HSKK3 voice mapping đã xác nhận là nữ Standard-A và nam Standard-C; "
-            "để đổi voice cần cập nhật riêng profile sau khi duyệt."
-        )
+    voice_map = _hskk3_voice_map(engine, voices_by_gender)
     if int(exam_number) != 1:
         raise ValueError("Giai đoạn hiện tại chỉ cho xuất golden HSKK3-30-001.")
     if not 0.5 <= float(speed) <= 2.0:
@@ -792,9 +843,10 @@ def build_hskk3_exam(
             counters["cache_new"] += 1
             counters["unique_tts_requests"] += 1
         if progress_callback:
+            request_label = "cache" if reused else f"{engine} + PCM cache"
             progress_callback(
                 f"Exam Q{number:02d}/08 · {gender} · {selected_voice}: "
-                f"{'cache' if reused else 'Google TTS + PCM cache'}"
+                f"{request_label}"
             )
 
     reference_loudness = _measure_fixed_voice_reference(pcm_assets)
@@ -1119,8 +1171,15 @@ def build_hskk3_exam(
 
 
 def _pcm_cache_key(text: str, *, engine: str, voice: str, speed: float) -> str:
+    selected_engine = _plain(engine).casefold()
+    if selected_engine == HSKK_POLLY_ENGINE.casefold():
+        cache_profile = HSKK3_POLLY_ANSWER_CACHE_PROFILE
+    elif selected_engine == HSKK3_GOOGLE_ENGINE.casefold():
+        cache_profile = "hskk3_google_linear16_48k_v2"
+    else:
+        cache_profile = HSKK3_AUDIO_PROFILE["cache_profile"]
     key_data = "\n".join((
-        HSKK3_AUDIO_PROFILE["cache_profile"],
+        cache_profile,
         "source_format=LINEAR16;sample_rate_hz=48000;channels=1",
         _plain(engine).casefold(),
         _plain(voice),
@@ -1552,7 +1611,7 @@ def build_hskk3_answers(
     bitrate_kbps: int = 96,
     tts_provider,
     cache_dir: Optional[str | Path] = None,
-    export_combined: bool = True,
+    export_combined: bool = False,
     export_questions: bool = True,
     exam_number: Optional[int] = None,
     progress_callback=None,
@@ -1560,11 +1619,15 @@ def build_hskk3_answers(
     """Build one exam's answer audio from paired Excel data, using PCM cache."""
     if validation_report.get("status") != "PASS":
         raise ValueError("Không xuất đáp án HSKK3 khi validation hai Excel chưa PASS.")
-    if not export_combined and not export_questions:
-        raise ValueError("Chọn audio đáp án tổng hợp, file từng câu hoặc cả hai.")
+    if not export_questions:
+        raise ValueError("Audio đáp án HSKK chỉ xuất file riêng từng câu.")
     if not 0.5 <= float(speed) <= 2.0:
         raise ValueError("Tốc độ đọc HSKK3 phải trong khoảng 0.50x–2.00x.")
-    voice_map = _hskk3_voice_map(engine, voices_by_gender)
+    is_polly = _plain(engine).casefold() == HSKK_POLLY_ENGINE.casefold()
+    is_fish = _plain(engine).casefold() == HSKK3_FISH_ENGINE.casefold()
+    voice_map = _hskk3_answer_voice_map(engine, voices_by_gender)
+    if export_combined:
+        raise ValueError("Audio đáp án HSKK không xuất file M4A tổng hợp; chỉ xuất từng câu.")
     selected_code = validation_report.get("selected_exam")
     if exam_number is not None:
         selected_code = next((
@@ -1578,7 +1641,11 @@ def build_hskk3_answers(
     output_root = Path(output_root)
     answer_dir = output_root / "answers"
     answer_dir.mkdir(parents=True, exist_ok=True)
-    cache_path = Path(cache_dir) if cache_dir else BASE_DIR / "AppData" / "hskk30_audio_cache" / "pcm" / HSKK3_AUDIO_PROFILE["cache_profile"]
+    cache_profile = (
+        HSKK3_POLLY_ANSWER_CACHE_PROFILE if is_polly
+        else HSKK3_AUDIO_PROFILE["cache_profile"]
+    )
+    cache_path = Path(cache_dir) if cache_dir else BASE_DIR / "AppData" / "hskk30_audio_cache" / "pcm" / cache_profile
     counts = {
         "answer_reused": 0, "answer_generated": 0,
         "number_reused": 0, "number_generated": 0,
@@ -1593,7 +1660,7 @@ def build_hskk3_answers(
         raise ValueError("Audio đáp án HSKK3 cần đủ đúng 15 nội dung.")
     for item in selected_items:
         number = int(item["question_number"])
-        gender = hskk3_question_gender(number)
+        gender = "FEMALE" if is_polly else hskk3_question_gender(number)
         selected_voice = voice_map[gender]
         text = item["answer_text"]
         segment, reused, cache_file = _synthesize_pcm_segment(
@@ -1612,9 +1679,10 @@ def build_hskk3_answers(
             if not reused:
                 counts["unique_tts_requests"] += 1
         if progress_callback:
+            request_label = "cache" if reused else f"{engine} + PCM cache"
             progress_callback(
                 f"Đáp án Q{number:02d}/15 · {gender} · {selected_voice}: "
-                f"{'cache' if reused else 'Google TTS + PCM cache'}"
+                f"{request_label}"
             )
 
     if export_combined:
@@ -1640,12 +1708,18 @@ def build_hskk3_answers(
                 if not reused:
                     counts["unique_tts_requests"] += 1
             if progress_callback:
+                request_label = "cache" if reused else f"{engine} + PCM cache"
                 progress_callback(
                     f"Lời dẫn {spoken_text} · {HSKK3_AUDIO_PROFILE['answer_number_voice']}: "
-                    f"{'cache' if reused else 'Google TTS + PCM cache'}"
+                    f"{request_label}"
                 )
 
-    if reference_loudness and reference_loudness.get("median_lufs") is not None:
+    if is_polly:
+        target_reference_lufs = float(HSKK_ANSWER_TTS_PROFILE_BY_LEVEL["HSK3"]["target_loudness_lufs"]) + abs(
+            float(HSKK3_AUDIO_PROFILE["tts_target_loudness_offset_lu"])
+        )
+        target_reference_method = "Amazon Polly Standard Zhiyu approved answer target"
+    elif reference_loudness and reference_loudness.get("median_lufs") is not None:
         target_reference_lufs = float(reference_loudness["median_lufs"])
         target_reference_method = "fixed voice assets measured in exam build"
     else:
@@ -1664,7 +1738,10 @@ def build_hskk3_answers(
     answer_segments: Dict[int, AudioSegment] = {}
     answer_gain_report: Dict[str, Any] = {}
     for gender in ("FEMALE", "MALE"):
-        question_numbers = [number for number in range(1, 16) if hskk3_question_gender(number) == gender]
+        question_numbers = [
+            number for number in range(1, 16)
+            if ("FEMALE" if is_polly else hskk3_question_gender(number)) == gender
+        ]
         safety_segments = [raw_answers[number] for number in question_numbers]
         if gender == HSKK3_AUDIO_PROFILE["answer_number_gender"]:
             safety_segments += list(raw_number_cues.values())
@@ -1709,6 +1786,12 @@ def build_hskk3_answers(
                 "question_number": number,
                 "gender": info["gender"],
                 "voice": info["voice"],
+                "engine": engine,
+                "engine_model": "standard" if is_polly else (HSKK3_FISH_MODEL if is_fish else None),
+                "source_format": (
+                    "PCM signed 16-bit little-endian, 16 kHz mono" if is_polly
+                    else ("Fish Audio WAV decoded to PCM signed 16-bit, 48 kHz mono" if is_fish else "LINEAR16 48 kHz mono")
+                ),
                 "gain_db": info["gain_db"],
                 "loudness_before": info["loudness_before"],
                 "loudness_after": info["loudness_after"],
@@ -1861,13 +1944,18 @@ def build_hskk3_answers(
         "combined_file": combined_metadata,
         "answer_count": len(selected_items),
         "engine": engine,
+        "engine_model": "standard" if is_polly else (HSKK3_FISH_MODEL if is_fish else None),
+        "source_format": (
+            "PCM signed 16-bit little-endian, 16 kHz mono" if is_polly
+            else ("Fish Audio WAV decoded to PCM signed 16-bit, 48 kHz mono" if is_fish else "LINEAR16 48 kHz mono")
+        ),
         "voice": voice_map["FEMALE"],
         "voices_by_gender": voice_map,
         "speed": float(speed),
         "bitrate_kbps": int(bitrate_kbps),
         "sample_rate_hz": 48000,
         "channels": 1,
-        "cache_profile": HSKK3_AUDIO_PROFILE["cache_profile"],
+        "cache_profile": cache_profile,
         "cache_reused_segments": counts["answer_reused"] + counts["number_reused"],
         "cache_generated_segments": counts["answer_generated"] + counts["number_generated"],
         "answer_cache": {
@@ -1915,8 +2003,9 @@ def build_hskk3_golden(
     engine: str,
     voice: str = HSKK3_FEMALE_VOICE,
     voices_by_gender: Optional[Dict[str, str]] = None,
-    golden_dir_name: str = "hskk3-golden-001-google-standard-ac",
-    speed: float = 1.0,
+    golden_dir_name: str = "hskk3-golden-001-fish-s21pro-free",
+    speed: float = HSKK3_QUESTION_SPEED,
+    answer_speed: float = HSKK_ANSWER_TTS_PROFILE_BY_LEVEL["HSK3"]["speed"],
     bitrate_kbps: int = 96,
     tts_provider,
     cache_dir: Optional[str | Path] = None,
@@ -1967,11 +2056,12 @@ def build_hskk3_golden(
         if export_answers:
             answer_report = build_hskk3_answers(
                 validation_report, staging_dir,
-                engine=engine, voice=voice_map["FEMALE"], voices_by_gender=voice_map,
+                engine=HSKK3_FISH_ENGINE, voice=HSKK3_FISH_VOICE_BY_GENDER["FEMALE"],
+                voices_by_gender=HSKK3_FISH_VOICE_BY_GENDER,
                 reference_loudness=fixed_voice_reference,
-                speed=speed, bitrate_kbps=bitrate_kbps,
+                speed=answer_speed, bitrate_kbps=bitrate_kbps,
                 tts_provider=tts_provider, cache_dir=cache_dir,
-                export_combined=True, export_questions=True, exam_number=1,
+                export_combined=False, export_questions=True, exam_number=1,
                 progress_callback=progress_callback,
             )
 
@@ -1999,10 +2089,17 @@ def build_hskk3_golden(
                 if key not in {"pdf_text", "transcript_text"}
             },
             "engine": engine,
-            "voice": voice_map["FEMALE"],
+            "answers_engine": HSKK3_FISH_ENGINE,
+            "answers_engine_model": HSKK3_FISH_MODEL,
+            "answers_voice_id": "gender_by_question_number",
+            "answers_voice_gender": "FEMALE_MALE_ALTERNATING",
+            "answers_speed": float(answer_speed),
+            "full_answer_audio_exported": False,
+            "question_voice": voice_map["FEMALE"],
             "voices_by_gender": voice_map,
             "question_voice_rule": HSKK3_AUDIO_PROFILE["question_gender_rule"],
             "cache_profile": HSKK3_AUDIO_PROFILE["cache_profile"],
+            "question_speed": float(speed),
             "speed": float(speed),
             "bitrate_kbps": int(bitrate_kbps),
             "sample_rate_hz": 48000,
@@ -2085,7 +2182,8 @@ def format_hskk3_validation_report(report: Dict[str, Any]) -> str:
         f"Exam rows: {report.get('exam_rows', 0)} / 450",
         f"Answer rows: {report.get('answer_rows', 0)} / 450",
         f"Exams: {report.get('exam_count', 0)} / 30",
-        f"Q1–8 paired text: {report.get('q1_q8_match_count', 0)} / 240",
+        f"Q1–8 exact text matches: {report.get('q1_q8_match_count', 0)} / 240 "
+        "(differences allowed; each audio uses its own workbook)",
         f"Exam Q9–13 blank cells: {report.get('exam_part2_blank_cells', 0)} / 150",
         f"Non-empty answer content: {report.get('answer_non_empty_content_count', 0)} / 450",
         f"TTS requests: {report.get('tts_calls', 0)} (parser-only)",

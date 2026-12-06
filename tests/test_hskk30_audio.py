@@ -8,6 +8,9 @@ from pipelines.hskk30_audio import (
     HSKK3_AUDIO_PROFILE,
     HSKK3_ANSWER_NUMBER_TEXTS,
     HSKK3_FEMALE_VOICE,
+    HSKK3_FISH_ENGINE,
+    HSKK3_FISH_MODEL,
+    HSKK3_FISH_VOICE_BY_GENDER,
     HSKK3_GOOGLE_ENGINE,
     HSKK3_LEVELS,
     HSKK3_MALE_VOICE,
@@ -63,8 +66,11 @@ def _write_pair(folder: Path):
 
 class Hskk30AudioSourceTests(unittest.TestCase):
     def test_profile_is_separate_and_defaults_to_review_only(self):
-        self.assertEqual("hskk3_google_linear16_48k_v2", HSKK3_AUDIO_PROFILE["cache_profile"])
-        self.assertEqual(HSKK3_GOOGLE_ENGINE, HSKK3_AUDIO_PROFILE["engine"])
+        self.assertEqual("hskk3_fish_s21profree_wav_linear16_48k_v1", HSKK3_AUDIO_PROFILE["cache_profile"])
+        self.assertEqual(HSKK3_FISH_ENGINE, HSKK3_AUDIO_PROFILE["engine"])
+        self.assertEqual("s2.1-pro-free", HSKK3_FISH_MODEL)
+        self.assertEqual("01a80431be60434bbc7a71ff14181abc", HSKK3_FISH_VOICE_BY_GENDER["MALE"])
+        self.assertEqual("d7bf0595d35b4afbb9946b4264fc3024", HSKK3_FISH_VOICE_BY_GENDER["FEMALE"])
         self.assertEqual("cmn-CN-Standard-A", HSKK3_FEMALE_VOICE)
         self.assertEqual("cmn-CN-Standard-C", HSKK3_MALE_VOICE)
         self.assertEqual(96000, HSKK3_AUDIO_PROFILE["bitrate_kbps"] * 1000)
@@ -92,9 +98,9 @@ class Hskk30AudioSourceTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "Google Cloud TTS"):
             _hskk3_voice_map("Polly")
-        with self.assertRaisesRegex(ValueError, "voice mapping"):
+        with self.assertRaisesRegex(ValueError, "Standard-A/Standard-C"):
             _hskk3_voice_map(HSKK3_GOOGLE_ENGINE, {"FEMALE": "Zhiyu"})
-        with self.assertRaisesRegex(ValueError, "Google Cloud TTS"):
+        with self.assertRaisesRegex(ValueError, "Engine HSKK"):
             synthesize_hskk3_pcm(
                 "测试", engine="Polly", voice="Zhiyu", speed=1.0,
                 sample_format="LINEAR16",
@@ -128,16 +134,20 @@ class Hskk30AudioSourceTests(unittest.TestCase):
             self.assertEqual("参考答案001第9题。", selected["questions"][8]["answer_text"])
             self.assertEqual("", selected["questions"][8]["exam_text"])
 
-    def test_q1_q8_mismatch_fails_even_when_row_order_is_same(self):
+    def test_q1_q8_mismatch_is_reported_but_each_audio_uses_its_own_source(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             exam_path, answer_path = _write_pair(Path(temp_dir))
             workbook = load_workbook(answer_path)
             workbook.active["F2"] = "不同内容。"
             workbook.save(answer_path)
             report = validate_hskk3_workbooks(exam_path, answer_path)
-            self.assertEqual("FAIL", report["status"])
+            self.assertEqual("PASS", report["status"])
             self.assertEqual(239, report["q1_q8_match_count"])
-            self.assertTrue(any("239/240" in issue for issue in report["issues"]))
+            self.assertEqual(1, len(report["q1_q8_mismatches"]))
+            self.assertFalse(report["q1_q8_text_match_required"])
+            parsed = parse_hskk3_exam(exam_path, answer_path, "HSKK3-30-001")
+            self.assertEqual("听力句子001第1题。", parsed["selected_exam_data"]["questions"][0]["exam_text"])
+            self.assertEqual("不同内容。", parsed["selected_exam_data"]["questions"][0]["answer_text"])
 
     def test_duplicate_missing_and_wrong_order_are_reported(self):
         with tempfile.TemporaryDirectory() as temp_dir:

@@ -1,62 +1,71 @@
-# HSKK3 package cho Speaking Engine
+# HSKK 3.0 package cho Speaking Engine
 
-## Cấu trúc golden 001 đã xuất
+## Quy tắc đầu ra
 
-Golden mới nằm dưới `output/hskk3/` (thư mục output bị Git ignore):
+- Mỗi đề thi có đúng một M4A full để nghe duyệt, bên cạnh các clip câu hỏi riêng dùng trong Speaking Engine.
+- Không tạo M4A answers tổng hợp. Answers chỉ gồm file riêng từng câu.
+- Số file answers lấy theo số câu của cấp đã validation. HSKK3 hiện có 15 câu nên xuất 15 file; các cấp khác có thể có số lượng khác.
+- Answers dùng Amazon Polly Standard, giọng nữ Zhiyu, speed mặc định 1.00x. Cùng profile này được ghi cho HSKK3, HSKK4, HSKK5, HSKK6 và HSKK7–9; hiện chỉ HSKK3 được triển khai.
+- Questions HSKK3 dùng Google Cloud TTS Standard-A/C. Hai engine không fallback cho nhau.
+- Tốc độ câu hỏi HSKK3 đã được người dùng nghe duyệt ở 0.70x; answers giữ 1.00x.
+- Đầu ra M4A là AAC-LC, 96 kbps, 48 kHz mono; tổng hợp trên PCM và chỉ encode ở bước cuối. True peak mục tiêu không vượt −1 dBTP.
+
+## Cấu trúc package golden 001
+
+Golden hiện tại nằm ở `output/hskk3/revised-excel-golden-2026-11-18/` (thư mục output bị Git ignore):
 
 ```text
 fixed_assets/{intro,part1,part2,part3,signals,outro}/
 fixed_assets/manifest.json
+full-exams/hskk3-30-001.m4a
 hskk3-30-001/questions/q01.m4a ... q08.m4a, q14.m4a, q15.m4a
 hskk3-30-001/answers/q01.m4a ... q15.m4a
 hskk3-30-001/manifest.json
 hskk3-30-001/qa-report.json
 ```
 
-Đề 001 có đúng 25 M4A: 10 questions và 15 answers. Không có questions Q9–13, placeholder rỗng hoặc thư mục `full/`. Fixed assets là thư mục dùng chung, không bị nhân bản vào từng đề. Golden full cũ và 19 asset cũ vẫn nằm nguyên trong thư mục riêng của chúng.
+HSKK3 golden có 26 M4A liên quan: một file đề full trong thư mục `full-exams/`, 10 question clip Q1–8/Q14–15 và 15 answer clip Q1–15 trong thư mục đề. Thư mục đề chỉ chứa `questions/`, `answers/`, `manifest.json`, `qa-report.json`. Không có question audio Q9–13 và không có file answers tổng hợp. Fixed assets là dữ liệu dùng chung, không được nhân bản vào package từng đề.
+
+File đề full được ghép từ các cut của MP3 mẫu gốc 320 kbps và PCM LINEAR16 của questions, không giải mã rồi mã hóa lại các clip AAC riêng. Golden full dài 920.237 giây, 11,217,283 byte; schedule PCM là 920.187 giây. Format đo được là AAC-LC, 95,999 bps, 48 kHz mono; true peak −4.3 dBTP, integrated loudness −23.8 LUFS. Hash SHA-256: `71f8b252bbe68614e3ab870040ec2b1bb4576df00004bed1814f5dc7c909ae1f`.
+
+Bản full này dùng cùng bố cục/timer với audio full đã được người dùng nghe duyệt; chỉ câu Q8 lấy nội dung mới từ workbook sửa. File full cũ đã duyệt trong `output/hskk3/hskk3-golden-001-google-standard-ac/` được giữ nguyên.
+
+File đề không chứa answers. QA ghi nhận 8 câu Q1–8, 8 beep gốc, ba prompt thông tin thí sinh, năm khoảng trả lời Part 2, hai khoảng chuẩn bị và hai khoảng trả lời Part 3; 83 sự kiện có audio hoặc silence và 82 điểm nối qua kiểm tra, không clipping. Câu hỏi Q14–15 chỉ là clip luyện tập riêng; không được đọc trong mock exam theo `read_part3_questions_in_mock_exam=false`.
 
 ## Voice, speed và cache
 
-- Questions Q1–8 dùng Google Cloud Standard-A/C, nữ ở câu lẻ và nam ở câu chẵn; tốc độ 1.00x, gain nữ −3.9 dB và nam −4.5 dB. Tám PCM cache hiện có được dùng lại.
-- Q14/Q15 lấy nguyên văn từ Excel đề, tạo bằng Standard-C cho Q14 và Standard-A cho Q15, speed 1.00x và gain theo voice đã duyệt. Hai cache đúng text/voice/speed chưa có nên phát sinh đúng hai lượt TTS mới.
-- Questions không có số thứ tự, hướng dẫn, beep, chờ hoặc nhạc. Q14/Q15 chỉ dùng cho luyện tập; `play_question_in_mock_exam=false`.
-- Answers Q1–15 được đối chiếu với Excel và copy byte nguyên trạng từ các file lẻ đã duyệt. Không encode lại; tốc độ riêng từng câu là 1.00x. File đáp án tổng hợp đã duyệt 0.90x không thuộc package này.
-- AAC-LC, 48 kHz mono, khoảng 96 kbps. True peak các file đã xuất không vượt −1 dBTP.
+- Questions Q1–8 dùng Google Cloud Standard-A/C, nữ ở câu lẻ và nam ở câu chẵn; speed 0.70x, gain nữ −3.9 dB và nam −4.5 dB.
+- Q14/Q15 lấy nguyên văn từ workbook đề, dùng Standard-C cho Q14 và Standard-A cho Q15, speed 0.70x. Các câu này chỉ dùng cho luyện tập.
+- Answers của golden được tổng hợp từ workbook đáp án bằng Amazon Polly Standard Zhiyu nữ ở 1.00x. Mỗi file chỉ chứa câu trả lời, không có số thứ tự, hướng dẫn thi hay khoảng chờ.
+- Cache PCM của Polly answers tách khỏi cache questions Google. Cache key chứa profile, engine, voice, nội dung và speed; không dùng nguồn AAC 32 kbps làm cache PCM.
+
+Golden package/full audio đã xuất trước khi người dùng duyệt tốc độ 0.70x vẫn giữ nguyên ở tốc độ cũ và không bị ghi đè. Các lần xuất tiếp theo áp dụng 0.70x cho câu hỏi; answers vẫn 1.00x.
 
 ## Fixed assets và cổng nghe duyệt
 
-Bộ mới có 43 asset: intro 5, Part 1 12, Part 2 12, Part 3 12, signals 1 và outro 1. Các đoạn được cắt từ MP3 gốc 320 kbps; ZIP AAC 32 kbps chỉ được kiểm tra manifest/README và không dùng làm nguồn cắt. Bảng từng mốc nằm tại [HSKK30_HSKK3_fixed_asset_cut_review.md](HSKK30_HSKK3_fixed_asset_cut_review.md).
+Bản cắt hiện tại có 43 asset candidate: intro 5, Part 1 12, Part 2 12, Part 3 12, signals 1 và outro 1. Các đoạn được cắt từ MP3 mẫu gốc; ZIP AAC 32 kbps chỉ dùng để kiểm tra README/manifest, không làm nguồn cắt. Bảng mốc nằm tại [HSKK30_HSKK3_fixed_asset_cut_review.md](HSKK30_HSKK3_fixed_asset_cut_review.md).
 
-Ba câu hỏi xác nhận thí sinh được tách riêng, các khoảng chờ dài bị bỏ. Tiếng beep dùng từ MP3 mẫu. Vùng Q1 mẫu riêng 120.271–122.363 giây không có trong fixed assets. Lệnh bắt đầu Q1 vẫn là một clip review để không đoán thêm ranh giới; outro cũng giữ thành một clip review.
-
-Mọi mốc cắt mới đang ở trạng thái `LISTENING_REQUIRED`. Golden cũ đã được người dùng duyệt về giọng, gain, cấu trúc, hiệu lệnh, timing và tốc độ audio đáp án; việc duyệt đó không tự phê duyệt các clip fixed mới hay cấu trúc package mới. `production_batch_approved=false`.
+Vùng Q1 mẫu riêng 120.271–122.363 giây bị loại khỏi toàn bộ fixed cuts. Opening, lệnh bắt đầu Q1 và outro còn trạng thái review; mọi mốc cắt mới vẫn cần người dùng nghe duyệt. `production_batch_approved=false` cho đến khi người dùng duyệt golden.
 
 ## Timing và manifest
 
-Manifest version `1.0.0` chứa ID ổn định, path tương đối, nội dung/loại sự kiện, source cut, thời lượng mã hóa, natural head/tail, format, voice/speed/gain, duration của questions/answers, hash nguồn và SHA-256 từng asset.
+Manifest `1.0.0` lưu event order, relative path, ID asset, source cut, voice/speed/gain, thời lượng clip, natural head/tail, profile, hash nguồn và hash các audio. Các khoảng chờ của audio đề full gồm:
 
-Manifest đề ghi riêng countdown hiển thị và active-to-active reference:
+- Part 1: giữ timer đã duyệt 2,200 ms, sau beep 10,580 ms cho Q1–7 và 11,090 ms cho Q8. Manifest vẫn lưu natural head/tail; Speaking Engine không cộng lại phần silence này khi tự dựng timeline.
+- Part 2: năm khoảng silence 15,000 ms.
+- Part 3: hai khoảng chuẩn bị 180,000 ms và hai khoảng trả lời 90,000 ms.
 
-- Part 1: câu nói đến beep 2200 ms; sau beep 10580 ms cho Q1–7 và 11090 ms cho Q8.
-- Part 2: countdown hiển thị 15000 ms; active-to-active reference 15190 ms.
-- Part 3: countdown 180000/90000 ms; reference đo mẫu riêng Q14/Q15 được giữ trong manifest.
+`qa-report.json` dựng lại event order từ manifest, kiểm tra file và ghi timeline full riêng. Trong app Speaking Engine, chọn countdown hoặc active-to-active reference làm mô hình thời gian, không cộng hai giá trị cùng lúc; tính natural head/tail vào thời lượng để không chèn thêm gap.
 
-Audio không chứa các khoảng silence dài. `qa-report.json` dựng lại lịch từ manifest và file hiện có, kiểm tra các path và báo cáo 91 sự kiện. Speaking Engine phải chọn một mô hình timer; không cộng cả countdown và active-to-active reference cùng lúc. `natural_head_ms`/`natural_tail_ms` cũng được ghi để app không cộng gap lần hai.
+## Validation và phạm vi
 
-## Golden và kiểm tra
+- Parser-only kiểm tra 30 đề/450 dòng mỗi workbook, 15 câu mỗi đề, ghép theo mã đề + số câu, Q9–13 ở workbook đề trống 150/150, answers đủ 450/450, không trùng/thiếu câu và đúng thứ tự. Q1–8 không bắt buộc trùng nội dung: câu hỏi TTS đọc nguyên văn workbook đề, đáp án TTS đọc nguyên văn workbook đáp án; các khác biệt được ghi nhận trong report.
+- Workbook HSKK3 mới của golden có SHA-256 ghi trong `manifest.json`; QA kiểm tra 10 question clip, 15 answer clip, một đề full, path và format.
+- UI chỉ cho xuất một mã đề HSKK3 mỗi lần. HSKK4–9 vẫn chưa kích hoạt. Không chạy batch 30 đề, upload hoặc deploy.
+- Regression phần nghe HSK1–9 không thuộc phạm vi sửa HSKK này; các profile phần nghe không được thay đổi.
 
-- Workbook parser-only: PASS, 30 đề/450 dòng mỗi file, Q1–8 khớp 240/240, Q9–13 đề trống 150/150, answers đủ 450/450.
-- Package: đúng Q1–8/Q14–15, answers Q1–15, không có Q9–13 question audio, không có `full/`, các path/asset ID resolve, Q14/Q15 mock audio tắt.
-- TTS mới: 2 calls; question PCM cache reuse: 8; answers: 15 file copy nguyên bản.
-- Mọi manifest phát hành dùng relative path, không chứa đường dẫn máy hay API key.
-- `tests.test_hskk30_audio` và `tests.test_hskk30_package` được dùng cho regression HSKK. Regression HSK1–9 được thực hiện theo yêu cầu tại lượt này; kết quả cuối được ghi trong review record.
+## Import workbook trong app
 
-Không có batch 30 đề, upload R2, deploy hoặc sửa repo Flutter trong golden này. Full QA tùy chọn (nếu bật trong UI) copy hai full file đã duyệt sang `output/hskk3-qa-full/`, nằm ngoài package phát hành; mặc định tắt.
+Popup `HSKK 3.0 – Khẩu ngữ` nhận cặp Excel từ thư mục do người dùng chọn. Workbook cần tuân theo schema HSKK3 hiện tại: 30 mã đề, 450 dòng mỗi workbook và Q1–15 mỗi đề. Parser ghép theo mã đề + số câu, rồi mới mở chức năng xuất.
 
-## Import workbook và xuất một đề trong app
-
-- Popup `HSKK 3.0 – Khẩu ngữ` cho chọn cặp Excel ở bất kỳ thư mục nào. Workbook phải giữ schema HSKK3 hiện hành: 30 mã đề, 450 dòng mỗi file, Q1–15 mỗi đề; parser ghép theo mã đề + số câu và kiểm tra đủ điều kiện trước TTS.
-- Khi validation PASS, danh sách mã đề 001–030 lấy từ chính workbook. Mỗi lần chỉ chọn và xuất một mã đề; thao tác export không tự chạy hàng loạt.
-- Package mode xuất `hskk3-30-NNN/{questions,answers,manifest.json,qa-report.json}`. Mã 001 từ workbook đã duyệt giữ nguyên 15 audio đáp án đã duyệt; workbook khác hoặc mã đề khác tổng hợp 15 câu trả lời bằng Google PCM và encode AAC-LC một lần ở 1.00x. Questions Q1–8 tiếp tục dùng chung PCM cache khi text/voice/speed trùng.
-- Nếu output đã chứa cùng mã đề nhưng hash workbook khác, app dừng và yêu cầu chọn output folder mới, không ghi đè âm thanh cũ. Batch nhiều mã đề trong một lần chạy vẫn bị khóa.
-- Các fixed asset mới vẫn là review candidates; manifest giữ `production_batch_approved=false` cho mọi mã đề.
+Sau validation PASS, danh sách mã đề lấy từ workbook. `Package` tạo một file đề full trong `exam/`, question clips riêng và một answer clip cho mỗi câu hợp lệ trong workbook đáp án. Nếu output đã có cùng mã đề từ workbook hash khác, app dừng và yêu cầu chọn thư mục khác để tránh ghi đè.

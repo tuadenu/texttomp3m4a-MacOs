@@ -17,10 +17,10 @@ from pipelines.hskk30_audio import (
     HSKK3_DEFAULT_SAMPLE_AUDIO,
     HSKK3_DEFAULT_SAMPLE_PDF,
     HSKK3_DEFAULT_SAMPLE_TRANSCRIPT,
-    HSKK3_FEMALE_VOICE,
-    HSKK3_GOOGLE_ENGINE,
+    HSKK3_FISH_ENGINE,
+    HSKK3_FISH_MODEL,
+    HSKK3_FISH_VOICE_BY_GENDER,
     HSKK3_LEVELS,
-    HSKK3_MALE_VOICE,
     format_hskk3_validation_report,
     inspect_hskk3_asset_archive,
     inspect_hskk3_reference_documents,
@@ -28,9 +28,10 @@ from pipelines.hskk30_audio import (
 )
 from pipelines.hskk30_package import (
     FIXED_ASSET_CUTS,
+    QUESTION_SPEED,
+    APPROVED_ANSWER_SPEED,
     available_hskk3_exam_numbers,
     build_hskk3_package,
-    copy_approved_full_to_qa_folder,
 )
 
 
@@ -57,13 +58,12 @@ def open_hskk30_audio_popup(
     sample_audio_var = tk.StringVar(value=str(HSKK3_DEFAULT_SAMPLE_AUDIO))
     sample_pdf_var = tk.StringVar(value=str(HSKK3_DEFAULT_SAMPLE_PDF))
     transcript_var = tk.StringVar(value=str(HSKK3_DEFAULT_SAMPLE_TRANSCRIPT))
-    output_var = tk.StringVar(value=str(BASE_DIR / "output" / "hskk3"))
-    speed_var = tk.StringVar(value="1.00")
+    output_var = tk.StringVar(value=str(BASE_DIR / "output" / "hskk3-fish"))
+    speed_var = tk.StringVar(value=f"{QUESTION_SPEED:.2f}")
     bitrate_var = tk.StringVar(value="96")
-    export_full_qa_var = tk.BooleanVar(value=False)
-    engine_var = tk.StringVar(value=HSKK3_GOOGLE_ENGINE)
+    engine_var = tk.StringVar(value=HSKK3_FISH_ENGINE)
     voice_var = tk.StringVar(value="")
-    voices_by_gender = {"FEMALE": HSKK3_FEMALE_VOICE, "MALE": HSKK3_MALE_VOICE}
+    voices_by_gender = dict(HSKK3_FISH_VOICE_BY_GENDER)
     status_var = tk.StringVar(value="Đang đọc workbook và fixed assets…")
     progress_var = tk.DoubleVar(value=0)
     validation_state: Dict[str, Any] = {"workbooks": None, "assets": None, "references": None, "passed": False}
@@ -74,15 +74,7 @@ def open_hskk30_audio_popup(
     golden_button = None
     exam_combo = None
 
-    try:
-        context = get_tts_context()
-    except Exception:
-        context = {}
-    voices_by_gender = {
-        "FEMALE": str(context.get("zh_female_voice") or HSKK3_FEMALE_VOICE),
-        "MALE": str(context.get("zh_male_voice") or HSKK3_MALE_VOICE),
-    }
-    engine_var.set(HSKK3_GOOGLE_ENGINE)
+    engine_var.set(HSKK3_FISH_ENGINE)
     voice_var.set(f"Nữ: {voices_by_gender['FEMALE']} · Nam: {voices_by_gender['MALE']}")
 
     def append_log(line: str, *, error: bool = False) -> None:
@@ -260,19 +252,16 @@ def open_hskk30_audio_popup(
         if selected_exam not in available_hskk3_exam_numbers(workbook_report):
             messagebox.showerror("HSKK3", "Mã đề đã chọn không có trong workbook đã validation.", parent=window)
             return
-        if export_full_qa_var.get() and selected_exam != 1:
-            messagebox.showerror("HSKK3", "Full golden QA đã duyệt chỉ dành cho đề 001.", parent=window)
-            return
         try:
             speed = float(speed_var.get())
             bitrate = int(bitrate_var.get())
         except ValueError:
             messagebox.showerror("HSKK3", "Speed hoặc bitrate không hợp lệ.", parent=window)
             return
-        engine = HSKK3_GOOGLE_ENGINE
-        voice = HSKK3_FEMALE_VOICE
+        engine = HSKK3_FISH_ENGINE
+        voice = voices_by_gender["FEMALE"]
         if not all(voices_by_gender.values()):
-            messagebox.showerror("HSKK3", "Thiếu cấu hình voice Google nam/nữ.", parent=window)
+            messagebox.showerror("HSKK3", "Thiếu Fish Audio reference_id giọng nam/nữ.", parent=window)
             return
         if golden_button is not None:
             golden_button.configure(state="disabled")
@@ -281,8 +270,8 @@ def open_hskk30_audio_popup(
         progress_var.set(0)
         status_var.set(f"Đang xuất package HSKK3 đề {selected_exam:03d}…")
         append_log(
-            f"Bắt đầu package HSKK3-{selected_exam:03d} · {mode} · Google Cloud TTS · "
-            f"nữ={voices_by_gender['FEMALE']} · nam={voices_by_gender['MALE']} · "
+            f"Bắt đầu package HSKK3-{selected_exam:03d} · {mode} · "
+            f"questions + answers Fish Audio {HSKK3_FISH_MODEL} · "
             f"{speed:.2f}x · {bitrate} kbps"
         )
 
@@ -291,6 +280,7 @@ def open_hskk30_audio_popup(
             (len(FIXED_ASSET_CUTS) if mode in {"fixed_assets", "package"} else 0)
             + (10 if mode in {"questions", "package"} else 0)
             + (15 if mode in {"answers", "package"} else 0)
+            + (83 if mode in {"questions", "package"} else 0)
         )
 
         def progress(message: str) -> None:
@@ -307,26 +297,25 @@ def open_hskk30_audio_popup(
                     output_var.get().strip(),
                     mode=mode,
                     tts_provider=tts_provider,
+                    question_engine=engine,
+                    answer_engine=engine,
+                    voices_by_gender=voices_by_gender,
                     asset_zip_path=asset_zip_var.get().strip(),
                     source_audio_path=sample_audio_var.get().strip(),
                     exam_numbers=(selected_exam,),
                     progress_callback=progress,
                 )
-                qa_copy = None
-                if export_full_qa_var.get():
-                    qa_copy = copy_approved_full_to_qa_folder(output_var.get().strip())
                 message = (
                     f"Package HSKK3-{selected_exam:03d}: {report.get('status')}\n"
                     f"Fixed assets: {report.get('fixed_asset_count', 0)}\n"
                     f"Questions: {report.get('question_file_count', 0)}\n"
                     f"Answers: {report.get('answer_file_count', 0)}\n"
                     f"M4A trong đề: {report.get('exam_m4a_count', 0)}\n"
+                    f"Full exam: {report.get('full_exam_file') or 'không thuộc chế độ chỉ xuất đáp án'}\n"
                     f"TTS mới: {report.get('tts_new_calls', 0)} · PCM cache reuse: câu hỏi {report.get('question_cache_reused', 0)}, đáp án {report.get('answer_cache_reused', 0)}\n"
                     f"Manifest: {report.get('manifest_file', report.get('fixed_assets_manifest'))}\n"
                     f"QA report: {report.get('qa_report_file', 'fixed_assets/manifest.json')}"
                 )
-                if qa_copy:
-                    message += f"\n\nFull golden QA copy: {qa_copy['qa_root']} (ngoài release package)"
                 append_log(f"Package HSKK3-{selected_exam:03d} completed; multi-exam batch remains locked")
                 window.after(0, lambda: status_var.set(f"Package đề {selected_exam:03d} hoàn tất; batch nhiều đề vẫn khóa."))
                 window.after(0, lambda: set_preview(message))
@@ -388,28 +377,23 @@ def open_hskk30_audio_popup(
     mode_frame.grid(row=0, column=1, columnspan=3, sticky="w")
     for label, value in (
         ("Fixed assets dùng chung", "fixed_assets"),
-        ("Questions", "questions"),
-        ("Answers", "answers"),
-        ("Package + manifest", "package"),
+        ("Audio đề + full M4A", "questions"),
+        ("Audio đáp án, từng câu", "answers"),
+        ("Đề full + đáp án", "package"),
     ):
         ttk.Radiobutton(mode_frame, text=label, variable=mode_var, value=value).pack(side="left", padx=(0, 12))
     ttk.Label(settings, text="Đề").grid(row=1, column=0, sticky="w", pady=(6, 0))
     exam_combo = ttk.Combobox(settings, textvariable=exam_var, values=(), state="disabled", width=8)
     exam_combo.grid(row=1, column=1, sticky="w", pady=(6, 0))
-    ttk.Label(settings, text="Speed questions / answers riêng").grid(row=1, column=2, sticky="e", padx=(12, 4), pady=(6, 0))
+    ttk.Label(settings, text="Speed câu hỏi").grid(row=1, column=2, sticky="e", padx=(12, 4), pady=(6, 0))
     ttk.Entry(settings, textvariable=speed_var, state="readonly", width=8).grid(row=1, column=3, sticky="w", pady=(6, 0))
-    ttk.Label(settings, text="Engine HSKK (khóa)").grid(row=2, column=0, sticky="w", pady=(6, 0))
+    ttk.Label(settings, text="Engine câu đề").grid(row=2, column=0, sticky="w", pady=(6, 0))
     ttk.Entry(settings, textvariable=engine_var, state="readonly").grid(row=2, column=1, sticky="ew", pady=(6, 0))
-    ttk.Label(settings, text="Voice HSKK (khóa)").grid(row=2, column=2, sticky="e", padx=(12, 4), pady=(6, 0))
-    ttk.Entry(settings, textvariable=voice_var, state="readonly").grid(row=2, column=3, sticky="ew", pady=(6, 0))
+    ttk.Label(settings, text="Engine đáp án").grid(row=2, column=2, sticky="e", padx=(12, 4), pady=(6, 0))
+    ttk.Label(settings, text=f"Fish Audio {HSKK3_FISH_MODEL} · giọng clone nam/nữ").grid(row=2, column=3, sticky="w", pady=(6, 0))
     ttk.Label(settings, text="Bitrate AAC-LC").grid(row=3, column=0, sticky="w", pady=(6, 0))
     ttk.Entry(settings, textvariable=bitrate_var, state="readonly", width=8).grid(row=3, column=1, sticky="w", pady=(6, 0))
-    ttk.Label(settings, text="Mỗi lượt chỉ xuất một đề; chọn mã đề sau validation.").grid(row=3, column=2, columnspan=2, sticky="w", pady=(6, 0))
-    ttk.Checkbutton(
-        settings,
-        text="Sao chép full golden đã duyệt vào thư mục QA riêng (mặc định tắt)",
-        variable=export_full_qa_var,
-    ).grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
+    ttk.Label(settings, text=f"Questions: {QUESTION_SPEED:.2f}x · Answers: {APPROVED_ANSWER_SPEED:.2f}x · package có 1 M4A full.").grid(row=3, column=2, columnspan=2, sticky="w", pady=(6, 0))
 
     controls = ttk.Frame(outer)
     controls.grid(row=10, column=0, columnspan=3, sticky="ew", pady=(6, 4))

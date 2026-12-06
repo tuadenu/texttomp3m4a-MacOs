@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -22,17 +23,26 @@ from pipelines.hskk30_audio import (
     HSKK3_AUDIO_PROFILE,
     HSKK3_DEFAULT_ASSET_ZIP,
     HSKK3_DEFAULT_SAMPLE_AUDIO,
-    HSKK3_GOOGLE_ENGINE,
-    HSKK3_MALE_VOICE,
-    HSKK3_FEMALE_VOICE,
+    HSKK3_FISH_ENGINE,
+    HSKK3_FISH_MODEL,
+    HSKK3_FISH_VOICE_BY_GENDER,
+    HSKK3_QUESTION_SPEED,
+    HSKK_ANSWER_TTS_PROFILE_BY_LEVEL,
     _as_hskk_pcm,
     _export_hskk_m4a,
     _ffprobe_audio,
+    _linear16_wav_to_audiosegment,
     _measure_audio_levels,
+    _calibrate_tts_gender_segments,
+    _measure_fixed_voice_reference,
+    _load_manifest_pcm_segments,
+    _hskk3_voice_map,
+    _hskk3_answer_voice_map,
     _pcm_cache_key,
     _resolve_hskk_ffmpeg,
     _synthesize_pcm_segment,
     _speech_edges_ms,
+    _audit_audio_joins,
     build_hskk3_answers,
     hskk3_exam_output_name,
     hskk3_question_gender,
@@ -42,11 +52,8 @@ from pipelines.hskk30_audio import (
 
 PACKAGE_SCHEMA_VERSION = "1.0.0"
 PACKAGE_LEVEL = "HSKK3"
-APPROVED_GOLDEN_REPORT = (
-    BASE_DIR / "output" / "hskk3" / "hskk3-golden-001-google-standard-ac" / "golden-report.json"
-)
 APPROVED_ANSWER_SPEED = 1.0
-QUESTION_SPEED = 1.0
+QUESTION_SPEED = HSKK3_QUESTION_SPEED
 PACKAGE_BITRATE_KBPS = 96
 SAMPLE_QUESTION_CUT_MS = (120271, 122363)
 
@@ -770,71 +777,9 @@ def available_hskk3_exam_numbers(validation_report: Dict[str, Any]) -> Tuple[int
     return tuple(numbers)
 
 
-def _approved_answer_sources(validation_report: Dict[str, Any]) -> Tuple[Dict[int, Dict[str, Any]], Dict[str, Any]]:
-    if not APPROVED_GOLDEN_REPORT.is_file():
-        raise FileNotFoundError(f"Không thấy report của audio đáp án đã duyệt: {APPROVED_GOLDEN_REPORT.name}")
-    report = _load_json(APPROVED_GOLDEN_REPORT)
-    answer_audio = report.get("answer_audio") or {}
-    if report.get("status") != "GOLDEN_EXPERIMENTAL" or answer_audio.get("status") != "GOLDEN_EXPERIMENTAL":
-        raise ValueError("Nguồn đáp án không phải golden HSKK3 hiện hành.")
-    if answer_audio.get("exam_number") != 1 or float(answer_audio.get("speed", -1)) != APPROVED_ANSWER_SPEED:
-        raise ValueError("Nguồn đáp án cá nhân không khớp tốc độ đã duyệt 1.00x.")
-    if answer_audio.get("engine") != HSKK3_GOOGLE_ENGINE or answer_audio.get("bitrate_kbps") != PACKAGE_BITRATE_KBPS:
-        raise ValueError("Profile nguồn đáp án đã thay đổi so với golden được duyệt.")
-    if answer_audio.get("answer_source_sha256") != validation_report["answer_source"]["sha256"]:
-        raise ValueError("Excel đáp án hiện tại khác nguồn đã dùng cho audio đáp án được duyệt.")
-    items = answer_audio.get("individual_files") or []
-    if len(items) != 15:
-        raise ValueError("Golden đáp án cần đúng 15 file riêng từng câu.")
-    by_question = {int(item["question_number"]): item for item in items}
-    if set(by_question) != set(range(1, 16)):
-        raise ValueError("Golden đáp án bị thiếu hoặc trùng số câu.")
-    root = APPROVED_GOLDEN_REPORT.parent
-    sources: Dict[int, Dict[str, Any]] = {}
-    for number, item in by_question.items():
-        source = BASE_DIR / item["output_file"]
-        if not source.is_file():
-            # Some older report entries are relative to the golden directory.
-            source = root / "answers" / Path(item["output_file"]).name
-        if not source.is_file():
-            raise FileNotFoundError(f"Thiếu đáp án đã duyệt Q{number:02d}.")
-        expected = next(
-            row for row in answer_audio.get("question_voice_mapping", [])
-            if int(row["question_number"]) == number
-        )
-        if item.get("voice") != expected.get("voice_id") or abs(float(item.get("gain_db", 0)) - float(expected.get("gain_db", 0))) > 0.01:
-            raise ValueError(f"Voice/gain audio đáp án Q{number:02d} khác profile đã duyệt.")
-        answer_text = _question_by_number(validation_report, 1, number).get("answer_text")
-        if item.get("source_text") != answer_text:
-            raise ValueError(f"Text audio đáp án Q{number:02d} không khớp Excel hiện tại.")
-        expected_cache_name = f"{_pcm_cache_key(answer_text, engine=HSKK3_GOOGLE_ENGINE, voice=item['voice'], speed=APPROVED_ANSWER_SPEED)}.wav"
-        if Path(str(item.get("cache_file") or "")).name != expected_cache_name:
-            raise ValueError(f"PCM cache của đáp án Q{number:02d} không chứng minh tốc độ 1.00x.")
-        metadata = _ffprobe_audio(source)
-        _assert_audio_profile(metadata, label=f"Approved answer Q{number:02d}")
-        levels = _measure_audio_levels(source)
-        if levels.get("true_peak_dbtp") is not None and float(levels["true_peak_dbtp"]) > -1.0:
-            raise ValueError(f"True peak đáp án Q{number:02d} vượt -1 dBTP.")
-        sources[number] = {"path": source, "report": item, "metadata": metadata, "levels": levels}
-    return sources, answer_audio
-
-
 def _question_by_number(validation_report: Dict[str, Any], exam_number: int, question_number: int) -> Dict[str, Any]:
     _, exam = _select_exam(validation_report, exam_number)
     return next(item for item in exam["questions"] if int(item["question_number"]) == int(question_number))
-
-
-def _load_exam_voice_gains() -> Dict[str, float]:
-    report = _load_json(APPROVED_GOLDEN_REPORT)
-    exam_audio = report.get("exam_audio") or {}
-    calibration = exam_audio.get("voice_gain_calibration") or {}
-    result = {}
-    for gender in ("FEMALE", "MALE"):
-        item = calibration.get(gender) or {}
-        if item.get("voice_id") != (HSKK3_FEMALE_VOICE if gender == "FEMALE" else HSKK3_MALE_VOICE):
-            raise ValueError(f"Gain HSKK3 {gender} không khớp voice profile đã duyệt.")
-        result[gender] = float(item["applied_gain_db"])
-    return result
 
 
 def _make_question_audio(
@@ -842,24 +787,30 @@ def _make_question_audio(
     exam_dir: Path,
     *,
     tts_provider,
+    engine: str = HSKK3_FISH_ENGINE,
+    voices_by_gender: Optional[Dict[str, str]] = None,
+    reference_loudness: Optional[Dict[str, Any]] = None,
     progress_callback=None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     cache_dir = BASE_DIR / "AppData" / "hskk30_audio_cache" / "pcm" / HSKK3_AUDIO_PROFILE["cache_profile"]
-    gains = _load_exam_voice_gains()
-    records: List[Dict[str, Any]] = []
+    voice_map = _hskk3_voice_map(engine, voices_by_gender)
+    if not reference_loudness or reference_loudness.get("median_lufs") is None:
+        raise ValueError("Thiếu loudness tham chiếu mẫu để cân bằng Fish/Google TTS.")
     counts = {"cache_reused": 0, "cache_new": 0, "unique_tts_calls": 0}
     questions_dir = exam_dir / "questions"
     questions_dir.mkdir(parents=True, exist_ok=True)
+    raw_segments: Dict[int, AudioSegment] = {}
+    voice_info: Dict[int, Dict[str, Any]] = {}
     for number in (*range(1, 9), 14, 15):
         item = next(q for q in exam_data["questions"] if int(q["question_number"]) == number)
         text = str(item.get("exam_text") or "").strip()
         if not text:
             raise ValueError(f"Thiếu nội dung câu hỏi trong Excel đề Q{number:02d}.")
         gender = hskk3_question_gender(number)
-        voice = HSKK3_FEMALE_VOICE if gender == "FEMALE" else HSKK3_MALE_VOICE
+        voice = voice_map[gender]
         segment, reused, cache_file = _synthesize_pcm_segment(
             text,
-            engine=HSKK3_GOOGLE_ENGINE,
+            engine=engine,
             voice=voice,
             speed=QUESTION_SPEED,
             cache_dir=cache_dir,
@@ -867,7 +818,41 @@ def _make_question_audio(
         )
         counts["cache_reused" if reused else "cache_new"] += 1
         counts["unique_tts_calls"] += 0 if reused else 1
-        segment = _as_hskk_pcm(segment).apply_gain(gains[gender])
+        raw_segments[number] = _as_hskk_pcm(segment)
+        voice_info[number] = {
+            "text": text,
+            "voice": voice,
+            "gender": gender,
+            "cache_reused": reused,
+            "cache_file": cache_file,
+        }
+
+    gains: Dict[str, float] = {}
+    calibration_by_gender: Dict[str, Any] = {}
+    for gender in ("FEMALE", "MALE"):
+        numbers = [number for number in (*range(1, 9), 14, 15) if hskk3_question_gender(number) == gender]
+        adjusted, calibration = _calibrate_tts_gender_segments(
+            [raw_segments[number] for number in numbers],
+            gender=gender,
+            reference_lufs=float(reference_loudness["median_lufs"]),
+            configured_gain_db=HSKK3_AUDIO_PROFILE["exam_tts_gain_db_by_gender"].get(gender),
+        )
+        gains[gender] = float(calibration["applied_gain_db"])
+        calibration["question_numbers"] = numbers
+        calibration["voice_id"] = voice_map[gender]
+        calibration_by_gender[gender] = calibration
+        for number, segment in zip(numbers, adjusted):
+            raw_segments[number] = segment
+
+    records: List[Dict[str, Any]] = []
+    for number in (*range(1, 9), 14, 15):
+        info = voice_info[number]
+        segment = raw_segments[number]
+        voice = info["voice"]
+        gender = info["gender"]
+        reused = info["cache_reused"]
+        cache_file = info["cache_file"]
+        text = info["text"]
         output_path = questions_dir / f"q{number:02d}.m4a"
         if output_path.exists():
             raise FileExistsError(f"Questions output đã tồn tại; không ghi đè: {output_path}")
@@ -885,7 +870,8 @@ def _make_question_audio(
             "gender": gender,
             "speed": QUESTION_SPEED,
             "gain_db": gains[gender],
-            "engine": HSKK3_GOOGLE_ENGINE,
+            "engine": engine,
+            "engine_model": HSKK3_FISH_MODEL if engine.casefold() == HSKK3_FISH_ENGINE.casefold() else None,
             "cache_profile": HSKK3_AUDIO_PROFILE["cache_profile"],
             "cache_reused": reused,
             "cache_file_sha256": _sha256(Path(cache_file)) if cache_file and Path(cache_file).is_file() else None,
@@ -902,51 +888,170 @@ def _make_question_audio(
             "use_in_practice": True,
         })
         if progress_callback:
-            progress_callback(f"Question Q{number:02d}: {'PCM cache' if reused else 'Google TTS mới'}")
-    return records, {"gain_db_by_gender": gains, **counts}
+            request_label = "PCM cache" if reused else f"{engine} mới"
+            progress_callback(f"Question Q{number:02d}: {request_label}")
+    return records, {"gain_db_by_gender": gains, "gain_calibration_by_gender": calibration_by_gender, **counts}
 
 
-def _copy_answers(
-    answer_sources: Dict[int, Dict[str, Any]],
-    exam_dir: Path,
+def _render_full_exam_audio(
+    exam_root: Path,
+    exam_number: int,
+    question_records: List[Dict[str, Any]],
+    event_order: List[Dict[str, Any]],
+    source_audio_path: Path,
     *,
     progress_callback=None,
-) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    answer_dir = exam_dir / "answers"
-    answer_dir.mkdir(parents=True, exist_ok=True)
-    records: List[Dict[str, Any]] = []
-    skipped = 0
-    for number in range(1, 16):
-        source_info = answer_sources[number]
-        source = source_info["path"]
-        destination = answer_dir / f"q{number:02d}.m4a"
-        existed, digest = _verified_copy(source, destination)
-        skipped += int(existed)
-        report_item = source_info["report"]
-        metadata = source_info["metadata"]
-        records.append({
-            "question_number": number,
-            "relative_path": f"answers/q{number:02d}.m4a",
-            "source_text": report_item["source_text"],
-            "voice_id": report_item["voice"],
-            "gender": report_item["gender"],
-            "speed": APPROVED_ANSWER_SPEED,
-            "gain_db": report_item["gain_db"],
-            "engine": HSKK3_GOOGLE_ENGINE,
-            "copied_without_reencode": True,
-            "cache_reused": True,
-            "duration_ms": round(float(metadata["duration_seconds"]) * 1000),
-            "codec": "AAC-LC",
-            "bitrate_bps": metadata.get("bitrate_bps"),
-            "sample_rate_hz": metadata.get("sample_rate_hz"),
-            "channels": metadata.get("channels"),
-            "true_peak_dbtp": source_info["levels"].get("true_peak_dbtp"),
-            "sha256": digest,
-            "play_in_mock_exam": False,
+) -> Dict[str, Any]:
+    """Render one reviewable full exam from source MP3 cuts and LINEAR16 TTS."""
+    output_path = exam_root.parent / "full-exams" / hskk3_exam_output_name(exam_number)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    if output_path.exists():
+        raise FileExistsError(f"Không ghi đè audio đề full đã có: {output_path}")
+    source_pcm = _decode_source_pcm(source_audio_path)
+    cuts = {item["id"]: item for item in FIXED_ASSET_CUTS}
+    questions = {int(item["question_number"]): item for item in question_records}
+    cache_dir = BASE_DIR / "AppData" / "hskk30_audio_cache" / "pcm" / HSKK3_AUDIO_PROFILE["cache_profile"]
+    edge = AudioSegment.silent(duration=25, frame_rate=48000).set_channels(1).set_sample_width(2)._data
+    pcm_chunks: List[bytes] = []
+    timeline: List[Dict[str, Any]] = []
+    cursor_frames = 0
+    fixed_count = 0
+    question_count = 0
+    countdown_count = 0
+    asset_play_counts: Dict[str, int] = {}
+
+    def append_pcm(name: str, kind: str, raw_pcm: bytes, expected_ms: int, **details: Any) -> None:
+        nonlocal cursor_frames
+        if not raw_pcm or len(raw_pcm) % 2:
+            raise RuntimeError(f"PCM rỗng hoặc sai sample width tại {name}.")
+        frame_count = len(raw_pcm) // 2
+        duration_ms = round(frame_count / 48)
+        if abs(duration_ms - int(expected_ms)) > 2:
+            raise RuntimeError(f"Thời lượng render {name} lệch manifest: {duration_ms} != {expected_ms} ms.")
+        start_ms = round(cursor_frames / 48)
+        cursor_frames += frame_count
+        end_ms = round(cursor_frames / 48)
+        pcm_chunks.append(raw_pcm)
+        timeline.append({
+            "name": name,
+            "kind": kind,
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "duration_ms": end_ms - start_ms,
+            **details,
         })
-        if progress_callback:
-            progress_callback(f"Answer Q{number:02d}: copy nguyên bản, không encode lại")
-    return records, {"files_reused": skipped, "files_copied": len(records) - skipped, "source_speed": APPROVED_ANSWER_SPEED}
+
+    for index, event in enumerate(event_order, start=1):
+        event_type = event.get("event_type")
+        if event_type == "play_fixed_asset":
+            asset_id = str(event.get("asset_id") or "")
+            cut = cuts.get(asset_id)
+            if cut is None:
+                raise ValueError(f"Full exam thiếu cut source cho fixed asset {asset_id!r}.")
+            start_ms, end_ms = int(cut["start_ms"]), int(cut["end_ms"])
+            if start_ms < SAMPLE_QUESTION_CUT_MS[1] and end_ms > SAMPLE_QUESTION_CUT_MS[0]:
+                raise ValueError(f"Full exam fixed asset giao với câu mẫu riêng: {asset_id}.")
+            segment = _as_hskk_pcm(source_pcm[start_ms:end_ms])
+            pcm = edge + segment._data + edge
+            expected_ms = int(event.get("duration_ms") or 0)
+            append_pcm(
+                str(event.get("event_id") or asset_id), "fixed_asset_pcm_from_source_mp3", pcm,
+                expected_ms, asset_id=asset_id, source_start_ms=start_ms, source_end_ms=end_ms,
+                natural_head_ms=event.get("natural_head_ms"), natural_tail_ms=event.get("natural_tail_ms"),
+            )
+            fixed_count += 1
+            asset_play_counts[asset_id] = asset_play_counts.get(asset_id, 0) + 1
+        elif event_type == "play_question_audio":
+            number = int(event["question_number"])
+            record = questions.get(number)
+            if record is None:
+                raise ValueError(f"Full exam thiếu question PCM Q{number:02d}.")
+            cache_name = f"{_pcm_cache_key(record['source_text'], engine=record['engine'], voice=record['voice_id'], speed=record['speed'])}.wav"
+            cache_path = cache_dir / cache_name
+            if not cache_path.is_file() or _sha256(cache_path) != record.get("cache_file_sha256"):
+                raise FileNotFoundError(f"Question PCM cache không khớp manifest Q{number:02d}: {cache_path.name}.")
+            segment = _as_hskk_pcm(_linear16_wav_to_audiosegment(cache_path.read_bytes()))
+            segment = segment.apply_gain(float(record.get("gain_db") or 0.0))
+            pcm = edge + segment._data + edge
+            expected_ms = int(event.get("duration_ms") or 0)
+            append_pcm(
+                f"q{number:02d}.question_audio", "tts_question", pcm, expected_ms,
+                question_number=number, cache_sha256=record.get("cache_file_sha256"),
+                voice_id=record.get("voice_id"), speed=record.get("speed"), gain_db=record.get("gain_db"),
+                spoken_text=record.get("source_text"), natural_head_ms=record.get("natural_head_ms"),
+                natural_tail_ms=record.get("natural_tail_ms"),
+            )
+            question_count += 1
+        elif event_type == "countdown":
+            duration_ms = int(event.get("display_countdown_ms") or 0)
+            silence = AudioSegment.silent(duration=duration_ms, frame_rate=48000).set_channels(1).set_sample_width(2)
+            append_pcm(
+                str(event.get("event_id") or "countdown"), "silence_gap", silence._data, duration_ms,
+                timer_kind=event.get("timer_kind"), question_number=event.get("question_number"),
+                target_active_to_active_ms=event.get("reference_active_to_active_ms"),
+                natural_padding_compensation_ms=event.get("natural_padding_compensation_ms", 0),
+            )
+            countdown_count += 1
+        if progress_callback and event_type in {"play_fixed_asset", "play_question_audio", "countdown"}:
+            progress_callback(f"Full exam source render {index}/{len(event_order)}: {event.get('event_id')}")
+
+    expected_audible_events = sum(
+        event.get("event_type") in {"play_fixed_asset", "play_question_audio", "countdown"}
+        for event in event_order
+    )
+    if (
+        len(timeline) != expected_audible_events or question_count != 8 or fixed_count != 50
+        or countdown_count != 25 or asset_play_counts.get("part1.repeat_beep_original") != 8
+        or asset_play_counts.get("intro.candidate_name_prompt") != 1
+        or asset_play_counts.get("intro.candidate_nationality_prompt") != 1
+        or asset_play_counts.get("intro.candidate_admission_number_prompt") != 1
+        or asset_play_counts.get("outro.exam_end_and_thanks_review") != 1
+    ):
+        raise RuntimeError(
+            "Full exam timeline inventory sai: "
+            f"fixed={fixed_count}, questions={question_count}, countdowns={countdown_count}, timeline={len(timeline)}."
+        )
+    pcm = AudioSegment(data=b"".join(pcm_chunks), sample_width=2, frame_rate=48000, channels=1)
+    cursor_ms = round(cursor_frames / 48)
+    if len(pcm) != cursor_ms:
+        raise RuntimeError(f"PCM duration và timeline của full exam không khớp: {len(pcm)} != {cursor_ms} ms.")
+    exported = _export_hskk_m4a(pcm, output_path, PACKAGE_BITRATE_KBPS)
+    _assert_audio_profile(exported, label="Full exam")
+    levels = _measure_audio_levels(output_path)
+    joins = _audit_audio_joins(output_path, timeline, 25)
+    if joins.get("clipping_detected") or not joins.get("join_discontinuities_pass"):
+        raise RuntimeError(f"Full exam clipping/join QA không đạt: {joins.get('worst_boundary')}")
+    return {
+        "relative_path": Path(os.path.relpath(output_path, exam_root)).as_posix(),
+        "bytes": output_path.stat().st_size,
+        "sha256": _sha256(output_path),
+        "duration_ms": int(exported["duration_ms"]),
+        "source_pcm_duration_ms": int(exported["source_pcm_duration_ms"]),
+        "schedule_duration_ms": cursor_ms,
+        "codec": "AAC-LC",
+        "bitrate_bps": exported.get("bitrate_bps"),
+        "sample_rate_hz": exported.get("sample_rate_hz"),
+        "channels": exported.get("channels"),
+        "true_peak_dbtp": levels.get("true_peak_dbtp"),
+        "integrated_loudness_lufs": levels.get("integrated_loudness_lufs"),
+        "encoder": exported.get("encoder"),
+        "source_audio_sha256": _sha256(source_audio_path),
+        "fixed_asset_render_source": "decoded 320 kbps source MP3 exact reviewed cut points; no AAC clip decode/re-encode",
+        "question_render_source": "LINEAR16 48 kHz mono PCM cache; no per-question AAC decode/re-encode",
+        "counts": {
+            "fixed_asset_playbacks": fixed_count,
+            "fixed_asset_ids_used": len(asset_play_counts),
+            "original_beep_playbacks": asset_play_counts.get("part1.repeat_beep_original", 0),
+            "candidate_information_prompts": 3,
+            "question_audio_q01_q08": question_count,
+            "countdown_silences": countdown_count,
+        },
+        "asset_play_counts": asset_play_counts,
+        "timeline": timeline,
+        "join_qa": joins,
+        "contains_answer_audio": False,
+        "production_batch_approved": False,
+    }
 
 
 def _make_answer_audio(
@@ -955,6 +1060,9 @@ def _make_answer_audio(
     exam_dir: Path,
     *,
     tts_provider,
+    engine: str = HSKK3_FISH_ENGINE,
+    voices_by_gender: Optional[Dict[str, str]] = None,
+    reference_loudness: Optional[Dict[str, Any]] = None,
     progress_callback=None,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Synthesize one selected workbook's answers, retaining the approved AAC profile."""
@@ -962,8 +1070,10 @@ def _make_answer_audio(
         answer_report = build_hskk3_answers(
             validation_report,
             temporary,
-            engine=HSKK3_GOOGLE_ENGINE,
-            voice=HSKK3_FEMALE_VOICE,
+            engine=engine,
+            voice=(voices_by_gender or HSKK3_FISH_VOICE_BY_GENDER)["FEMALE"],
+            voices_by_gender=voices_by_gender or HSKK3_FISH_VOICE_BY_GENDER,
+            reference_loudness=reference_loudness,
             speed=APPROVED_ANSWER_SPEED,
             bitrate_kbps=PACKAGE_BITRATE_KBPS,
             tts_provider=tts_provider,
@@ -996,7 +1106,9 @@ def _make_answer_audio(
                 "gender": item["gender"],
                 "speed": APPROVED_ANSWER_SPEED,
                 "gain_db": item["gain_db"],
-                "engine": HSKK3_GOOGLE_ENGINE,
+                "engine": engine,
+                "engine_model": HSKK3_FISH_MODEL if engine.casefold() == HSKK3_FISH_ENGINE.casefold() else None,
+                "source_format": "Fish Audio WAV decoded to PCM signed 16-bit, 48 kHz mono" if engine.casefold() == HSKK3_FISH_ENGINE.casefold() else "LINEAR16 48 kHz mono",
                 "copied_without_reencode": True,
                 "cache_reused": bool(item.get("cache_reused")),
                 "duration_ms": round(float(metadata["duration_seconds"]) * 1000),
@@ -1042,11 +1154,20 @@ def _build_exam_events(
             "asset_id": asset_id,
             "asset_path": f"../fixed_assets/{record['relative_path']}" if record else None,
             "duration_ms": record.get("duration_ms") if record else None,
+            "natural_head_ms": record.get("natural_head_ms") if record else None,
+            "natural_tail_ms": record.get("natural_tail_ms") if record else None,
             "question_number": question_number,
             "available": record is not None,
         })
 
-    def timer(event_id: str, ms: int, *, question_number: int, timer_kind: str, reference_active_to_active_ms=None) -> None:
+    def timer(
+        event_id: str,
+        ms: int,
+        *,
+        question_number: int,
+        timer_kind: str,
+        reference_active_to_active_ms=None,
+    ) -> None:
         events.append({
             "event_id": event_id,
             "event_type": "countdown",
@@ -1097,15 +1218,23 @@ def _build_exam_events(
                 "spoken_text": question["source_text"],
                 "voice_id": question["voice_id"],
                 "speed": question["speed"],
+                "natural_head_ms": question.get("natural_head_ms", 0),
+                "natural_tail_ms": question.get("natural_tail_ms", 0),
             })
-        timer(f"q{number:02d}.speech_to_beep", 2200, question_number=number, timer_kind="speech_end_to_beep")
-        asset_event("part1.repeat_beep_original", f"q{number:02d}.original_beep", question_number=number)
+        if question is None:
+            raise ValueError(f"Thiếu question audio Q{number:02d} trong timeline HSKK3.")
         timer(
-            f"q{number:02d}.repeat_window",
-            11090 if number == 8 else 10580,
+            f"q{number:02d}.speech_to_beep", 2200,
+            question_number=number, timer_kind="speech_end_to_beep",
+            reference_active_to_active_ms=2200,
+        )
+        asset_event("part1.repeat_beep_original", f"q{number:02d}.original_beep", question_number=number)
+        repeat_target = 11090 if number == 8 else 10580
+        timer(
+            f"q{number:02d}.repeat_window", repeat_target,
             question_number=number,
             timer_kind="candidate_repeat_after_beep",
-            reference_active_to_active_ms=11090 if number == 8 else 10580,
+            reference_active_to_active_ms=repeat_target,
         )
     asset_event("part1.end_q01_to_q08", "part1.end")
 
@@ -1214,6 +1343,9 @@ def build_hskk3_package(
     *,
     mode: str,
     tts_provider,
+    question_engine: str = HSKK3_FISH_ENGINE,
+    answer_engine: str = HSKK3_FISH_ENGINE,
+    voices_by_gender: Optional[Dict[str, str]] = None,
     asset_zip_path: str | Path = HSKK3_DEFAULT_ASSET_ZIP,
     source_audio_path: str | Path = HSKK3_DEFAULT_SAMPLE_AUDIO,
     exam_numbers: Sequence[int] = (1,),
@@ -1258,6 +1390,12 @@ def build_hskk3_package(
             "production_batch_approved": False,
         }
 
+    question_voice_map = _hskk3_voice_map(question_engine, voices_by_gender) if mode in {"questions", "package"} else {}
+    answer_voice_map = _hskk3_answer_voice_map(answer_engine, voices_by_gender) if mode in {"answers", "package"} else {}
+    reference_asset_report = inspect_hskk3_asset_archive(asset_zip_path, source_audio_path)
+    reference_pcm = _load_manifest_pcm_segments(source_audio_path, reference_asset_report)
+    reference_loudness = _measure_fixed_voice_reference(reference_pcm)
+
     exam_code, exam_data = _select_exam(validation_report, exam_number)
     exam_name = hskk3_exam_output_name(exam_number).removesuffix(".m4a")
     exam_root = package_root / exam_name
@@ -1274,10 +1412,22 @@ def build_hskk3_package(
             p for folder in (exam_root / "questions", exam_root / "answers")
             for p in folder.glob("*.m4a") if folder.exists()
         ]
-        if len(existing_files) == 25 and mode == "package":
+        existing_full_exam = existing.get("full_exam_audio") or {}
+        full_exam_file = exam_root / str(existing_full_exam.get("relative_path") or "")
+        existing_audio_profile = existing.get("audio_profile") or {}
+        same_tts_profile = (
+            existing_audio_profile.get("questions_engine") == question_engine
+            and existing_audio_profile.get("answers_engine") == answer_engine
+            and existing_audio_profile.get("voice_by_gender") == question_voice_map
+        )
+        if len(existing_files) == 25 and mode == "package" and full_exam_file.is_file() and same_tts_profile:
             qa_path = exam_root / "qa-report.json"
             qa = _load_json(qa_path) if qa_path.exists() else {}
             return {"status": existing.get("status"), "manifest_file": f"{exam_name}/manifest.json", "qa_report_file": f"{exam_name}/qa-report.json", "skipped": True, **qa.get("summary", {})}
+        if len(existing_files) == 25 and full_exam_file.is_file() and not same_tts_profile:
+            raise FileExistsError(
+                f"Package {exam_name} dùng TTS profile khác; chọn thư mục output mới để giữ nguyên audio cũ."
+            )
         raise FileExistsError("Package đã xuất dở hoặc mode khác; không ghi đè file hiện có.")
     if exam_root.exists() and any(exam_root.iterdir()):
         raise FileExistsError(f"Không ghi đè package HSKK3 chưa có manifest: {exam_root}")
@@ -1290,25 +1440,22 @@ def build_hskk3_package(
 
     if mode in {"questions", "package"}:
         question_records, question_counts = _make_question_audio(
-            exam_data, exam_root, tts_provider=tts_provider, progress_callback=progress_callback,
+            exam_data, exam_root,
+            tts_provider=tts_provider,
+            engine=question_engine,
+            voices_by_gender=question_voice_map,
+            reference_loudness=reference_loudness,
+            progress_callback=progress_callback,
         )
     if mode in {"answers", "package"}:
-        approved_answer_hash = None
-        if exam_number == 1 and APPROVED_GOLDEN_REPORT.is_file():
-            approved_report = _load_json(APPROVED_GOLDEN_REPORT)
-            approved_answer_hash = (approved_report.get("answer_audio") or {}).get("answer_source_sha256")
-        if exam_number == 1 and approved_answer_hash == validation_report["answer_source"]["sha256"]:
-            answer_sources, _ = _approved_answer_sources(validation_report)
-            answer_records, answer_counts = _copy_answers(
-                answer_sources, exam_root, progress_callback=progress_callback,
-            )
-            answer_counts.update({"tts_new_calls": 0, "cache_reused": 0, "files_generated": 0,
-                                  "approved_files_copied": len(answer_records)})
-        else:
-            answer_records, answer_counts = _make_answer_audio(
-                validation_report, exam_number, exam_root,
-                tts_provider=tts_provider, progress_callback=progress_callback,
-            )
+        answer_records, answer_counts = _make_answer_audio(
+            validation_report, exam_number, exam_root,
+            tts_provider=tts_provider,
+            engine=answer_engine,
+            voices_by_gender=answer_voice_map,
+            reference_loudness=reference_loudness,
+            progress_callback=progress_callback,
+        )
 
     question_by_number = {int(item["question_number"]): item for item in question_records}
     answer_by_number = {int(item["question_number"]): item for item in answer_records}
@@ -1359,14 +1506,33 @@ def build_hskk3_package(
     source_pcm_report = validation_report
     has_questions = mode in {"questions", "package"}
     has_answers = mode in {"answers", "package"}
+    full_exam_record = None
+    if has_questions:
+        full_exam_record = _render_full_exam_audio(
+            exam_root, exam_number, question_records, event_order, Path(source_audio_path),
+            progress_callback=progress_callback,
+        )
     if mode == "package":
         question_file_numbers = sorted(int(p.stem[1:]) for p in (exam_root / "questions").glob("*.m4a"))
         answer_file_numbers = sorted(int(p.stem[1:]) for p in (exam_root / "answers").glob("*.m4a"))
         if question_file_numbers != [*range(1, 9), 14, 15] or answer_file_numbers != list(range(1, 16)):
             raise RuntimeError(f"Package file inventory sai: questions={question_file_numbers}, answers={answer_file_numbers}")
-        all_media = list(exam_root.rglob("*.m4a"))
-        if len(all_media) != 25 or (exam_root / "full").exists():
-            raise RuntimeError(f"Package golden phải có đúng 25 M4A và không có full/: {len(all_media)} files")
+        all_media = [
+            *list((exam_root / "questions").glob("*.m4a")),
+            *list((exam_root / "answers").glob("*.m4a")),
+        ]
+        answer_media = list((exam_root / "answers").glob("*.m4a"))
+        answer_full = [path for path in answer_media if not (
+            path.stem.startswith("q") and path.stem[1:].isdigit()
+        )]
+        full_exam_path = exam_root / str((full_exam_record or {}).get("relative_path") or "")
+        if len(all_media) != 25 or not full_exam_path.is_file() or answer_full:
+            raise RuntimeError(
+                "HSKK3 package cần 1 full exam + 10 question + 15 answer M4A, "
+                f"full nằm trong full-exams/: {len(all_media)} package files, answer full={len(answer_full)}."
+            )
+    expected_answer_numbers = sorted(int(item["question_number"]) for item in exam_data["questions"])
+    expected_package_media_count = len(question_records) + len(answer_records) + (1 if full_exam_record else 0)
 
     status = "GOLDEN_STRUCTURE_REVIEW_REQUIRED" if exam_number == 1 else "EXAM_PACKAGE_REVIEW_REQUIRED"
     manifest = {
@@ -1389,7 +1555,13 @@ def build_hskk3_package(
             "fixed_assets_review_zip_sha256": _sha256(Path(asset_zip_path)),
         },
         "audio_profile": {
-            "engine": HSKK3_GOOGLE_ENGINE,
+            "engine": question_engine if question_engine == answer_engine else "mixed",
+            "questions_engine": question_engine,
+            "questions_engine_model": HSKK3_FISH_MODEL if question_engine.casefold() == HSKK3_FISH_ENGINE.casefold() else None,
+            "answers_engine": answer_engine,
+            "answers_engine_model": HSKK3_FISH_MODEL if answer_engine.casefold() == HSKK3_FISH_ENGINE.casefold() else None,
+            "answers_voice_id": "gender_by_question_number",
+            "answers_voice_gender": "FEMALE_MALE_ALTERNATING",
             "container": "m4a",
             "codec": "AAC-LC",
             "bitrate_kbps": PACKAGE_BITRATE_KBPS,
@@ -1397,9 +1569,13 @@ def build_hskk3_package(
             "channels": 1,
             "questions_speed": QUESTION_SPEED,
             "answers_individual_speed": APPROVED_ANSWER_SPEED,
-            "voice_by_gender": {"FEMALE": HSKK3_FEMALE_VOICE, "MALE": HSKK3_MALE_VOICE},
+            "answers_profile_by_level": HSKK_ANSWER_TTS_PROFILE_BY_LEVEL,
+            "answers_file_count_rule": "derive from the validated question count for the selected HSKK level",
+            "answers_combined_full_file": False,
+            "voice_by_gender": question_voice_map or answer_voice_map,
+            "answers_voice_by_gender": answer_voice_map,
             "question_gender_rule": "odd=FEMALE, even=MALE",
-            "gain_db_by_gender": _load_exam_voice_gains(),
+            "gain_db_by_gender": question_counts.get("gain_db_by_gender", {}),
             "true_peak_target_dbtp_max": -1.0,
             "source_cache": HSKK3_AUDIO_PROFILE["cache_profile"],
         },
@@ -1433,16 +1609,28 @@ def build_hskk3_package(
                 "q15_response_countdown_ms": 90000,
                 "q15_response_active_to_active_reference_ms": 90190,
             },
-            "timing_semantics": "Countdown time, measured active-to-active reference and each clip's natural head/tail are separate. Flutter should choose one timing model and subtract natural padding; do not add the reference interval and countdown together.",
+            "timing_semantics": "Countdown values and measured active-to-active references are both retained. The Speaking Engine must choose one timing model and account for clip natural head/tail padding; do not add the reference interval and countdown together or duplicate natural silence.",
         },
         "question_audio": question_records,
         "answer_audio": answer_records,
-        "full_combined_audio": {"exported": False, "qa_only_default": False},
+        "full_exam_audio": full_exam_record or {"exported": False, "reason": "answers-only export"},
+        "full_answer_audio": {"exported": False, "policy": "per-question answer files only"},
     }
 
     manifest_path = exam_root / "manifest.json"
     _write_json(manifest_path, manifest)
     replay = replay_hskk3_package(exam_root, manifest)
+    full_media_path = (
+        exam_root / full_exam_record["relative_path"] if full_exam_record else None
+    )
+    exam_package_media = [
+        *list((exam_root / "questions").glob("*.m4a")),
+        *list((exam_root / "answers").glob("*.m4a")),
+    ]
+    associated_exam_media = [
+        *exam_package_media,
+        *([full_media_path] if full_media_path is not None else []),
+    ]
     qa = {
         "schema_version": PACKAGE_SCHEMA_VERSION,
         "level": PACKAGE_LEVEL,
@@ -1452,9 +1640,20 @@ def build_hskk3_package(
             "package_mode": mode == "package" if mode == "package" else None,
             "questions_exact_q01_q08_q14_q15": sorted(question_by_number) == [*range(1, 9), 14, 15] if has_questions else None,
             "questions_q09_q13_absent": replay["question_audio_q09_q13_absent"] if has_questions else None,
-            "answers_exact_q01_q15": sorted(answer_by_number) == list(range(1, 16)) if has_answers else None,
-            "exactly_25_m4a_files": len(list(exam_root.rglob("*.m4a"))) == 25 if mode == "package" else None,
-            "no_full_directory": not (exam_root / "full").exists(),
+            "answers_exact_validated_question_set": sorted(answer_by_number) == expected_answer_numbers if has_answers else None,
+            "single_full_exam_m4a": bool(
+                full_exam_record and (exam_root / full_exam_record["relative_path"]).is_file()
+            ) if has_questions else None,
+            "full_exam_audio_excludes_answers": not bool(
+                (full_exam_record or {}).get("contains_answer_audio", False)
+            ) if has_questions else None,
+            "no_full_answer_m4a": all(
+                path.stem.startswith("q") and path.stem[1:].isdigit()
+                for path in (exam_root / "answers").glob("*.m4a")
+            ),
+            "package_m4a_count_matches_contents": (
+                len(associated_exam_media) == expected_package_media_count
+            ) if mode == "package" else None,
             "all_fixed_ids_resolve": all(event.get("available") for event in event_order if event.get("event_type") == "play_fixed_asset") if fixed_manifest else False,
             "all_manifest_audio_paths_resolve": not replay["missing_audio_paths"],
             "part3_question_audio_mock_off": replay["part3_question_mock_audio_off"],
@@ -1479,28 +1678,30 @@ def build_hskk3_package(
                 "bytes": path.stat().st_size,
                 "sha256": _sha256(path),
             }
-            for path in sorted(exam_root.rglob("*.m4a"))
+            for path in sorted(associated_exam_media)
         ],
         "summary": {
             "question_file_count": len(question_records),
             "answer_file_count": len(answer_records),
-            "exam_m4a_count": len(list(exam_root.rglob("*.m4a"))),
+            "exam_m4a_count": len(associated_exam_media),
+            "full_exam_file": (full_exam_record or {}).get("relative_path"),
             "fixed_asset_count": len((fixed_manifest or {}).get("assets", [])),
-            "exam_m4a_bytes": sum(path.stat().st_size for path in exam_root.rglob("*.m4a")),
+            "exam_m4a_bytes": sum(
+                path.stat().st_size for path in associated_exam_media
+            ),
             "production_batch_approved": False,
         },
         "comparison_to_approved_full_golden": {
-            "reference_report": "hskk3-golden-001-google-standard-ac/golden-report.json",
+            "reference_report": "hskk3-golden-001-fish-s21pro-free/golden-report.json",
             "selected_exam_number": exam_number,
-            "full_audio_created": False,
+            "full_audio_created": bool(full_exam_record),
             "changed_behavior": [
                 "Question text is a separate file; no question number/instruction/beep/wait is embedded in Q audio.",
                 "Three candidate-check prompts are separate; original response waits are omitted for the Speaking Engine.",
                 "Original 15-second picture response windows and 180/90-second Part 3 windows are manifest timers, not audio silence.",
                 "Sample-only Q1 speech from MP3 source interval 120.271-122.363 seconds is excluded.",
-                ("Per-question answer M4As are copied unchanged at 1.00x for the approved original 001 workbook; the approved 0.90x combined QA file is not packaged."
-                 if answer_counts.get("tts_new_calls", 0) == 0 and exam_number == 1 else
-                 "The selected workbook's 15 per-question answers are generated at 1.00x with the approved Google PCM/AAC profile; no combined answer is packaged."),
+                f"The full exam is assembled once from source MP3 cuts and {question_engine} PCM, then encoded as AAC-LC; it contains no answer audio.",
+                f"Per-question answers are generated with {answer_engine}; there is no combined answer file. The answer file count follows the validated question count for the level.",
             ],
         },
     }
@@ -1521,6 +1722,9 @@ def build_hskk3_package(
         "question_file_count": len(question_records),
         "answer_file_count": len(answer_records),
         "exam_m4a_count": qa["summary"]["exam_m4a_count"],
+        "full_exam_file": (full_exam_record or {}).get("relative_path"),
+        "full_exam_duration_ms": (full_exam_record or {}).get("duration_ms"),
+        "full_exam_bytes": (full_exam_record or {}).get("bytes"),
         "tts_new_calls": qa["tts"]["new_calls"],
         "question_cache_reused": qa["tts"]["question_pcm_cache_reused"],
         "answer_files_reused": qa["tts"]["approved_answer_files_skipped"],
@@ -1529,58 +1733,6 @@ def build_hskk3_package(
         "answer_tts_new_calls": qa["tts"]["answer_tts_new_calls"],
         "production_batch_approved": False,
     }
-
-
-def copy_approved_full_to_qa_folder(output_root: str | Path) -> Dict[str, Any]:
-    """Copy the approved full golden into a sibling QA-only folder, without encoding."""
-    report_path = APPROVED_GOLDEN_REPORT
-    if not report_path.is_file():
-        raise FileNotFoundError("Không thấy golden full đã duyệt để sao chép sang QA.")
-    report = _load_json(report_path)
-    exam_audio = report.get("exam_audio") or {}
-    answer_audio = report.get("answer_audio") or {}
-    if float(exam_audio.get("speed", report.get("speed", 1.0))) != 1.0:
-        raise ValueError("Full exam golden không khớp speed 1.00x.")
-    combined = answer_audio.get("combined_file") or {}
-    if float(combined.get("speech_speed", -1)) != 0.9:
-        raise ValueError("Full answer golden không khớp tốc độ 0.90x đã được duyệt.")
-    source_exam = Path(exam_audio["output_file"])
-    if not source_exam.is_absolute():
-        source_exam = BASE_DIR / source_exam
-    source_answer = Path(combined["output_file"])
-    if not source_answer.is_absolute():
-        source_answer = BASE_DIR / source_answer
-    if not source_exam.is_file() or not source_answer.is_file():
-        raise FileNotFoundError("Thiếu một trong hai file full golden đã duyệt.")
-    root = Path(output_root)
-    qa_root = root.parent / f"{root.name}-qa-full"
-    outputs = []
-    for source, relative in (
-        (source_exam, Path("exam") / "hskk3-30-001.m4a"),
-        (source_answer, Path("answers") / "hskk3-30-001-answer.m4a"),
-    ):
-        destination = qa_root / relative
-        reused, digest = _verified_copy(source, destination)
-        metadata = _ffprobe_audio(destination)
-        _assert_audio_profile(metadata, label=f"QA full {relative.name}")
-        outputs.append({
-            "relative_path": relative.as_posix(),
-            "bytes": destination.stat().st_size,
-            "duration_ms": round(float(metadata["duration_seconds"]) * 1000),
-            "sha256": digest,
-            "copied_without_reencode": True,
-            "skipped_existing_identical": reused,
-            "speech_speed": 0.9 if relative.parts[0] == "answers" else 1.0,
-        })
-    qa_report = {
-        "schema_version": PACKAGE_SCHEMA_VERSION,
-        "status": "QA_COPY_APPROVED_FULL_GOLDEN",
-        "release_package_included": False,
-        "production_batch_approved": False,
-        "files": outputs,
-    }
-    _write_json(qa_root / "qa-full-report.json", qa_report)
-    return {"qa_root": qa_root.name, "files": outputs, "report_file": "qa-full-report.json"}
 
 
 def _fixed_ids_before(question_number: int) -> List[str]:
